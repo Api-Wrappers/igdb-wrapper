@@ -1,5 +1,11 @@
 # @api-wrappers/igdb-wrapper
 
+## 2.0.2
+
+### Patch Changes
+
+- fb67d16: Clearer README, new recipes for platform ids, upcoming releases, play times, and syncing, a game detail example, and an `llms.txt` for AI coding tools. No code changes.
+
 ## 2.0.1
 
 ### Patch Changes

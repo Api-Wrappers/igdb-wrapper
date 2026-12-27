@@ -1,5 +1,11 @@
 # @api-wrappers/igdb-wrapper
 
+## 2.0.1
+
+### Patch Changes
+
+- 4aa85ed: Clearer package description.
+
 ## 2.0.0
 
 ### Major Changes

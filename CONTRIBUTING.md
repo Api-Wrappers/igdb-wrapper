@@ -66,4 +66,5 @@ Small PRs are easier to review. A good PR includes:
 
 ## Releases
 
-See [docs/release-readiness.md](./docs/release-readiness.md) before publishing.
+For changes users notice, run `bun run changeset`. The release workflow opens a
+version pull request on `main`, and publishes to npm when that is merged.

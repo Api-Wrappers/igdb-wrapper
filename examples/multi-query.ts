@@ -8,6 +8,7 @@ try {
 		.query(client.games, "Top Games", (games) =>
 			games
 				.fields("name", "rating")
+				.where((game) => game.rating_count.gte(500))
 				.sort((game) => game.rating, "desc")
 				.limit(5),
 		)

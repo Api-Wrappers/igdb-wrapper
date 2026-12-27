@@ -210,7 +210,11 @@ Up to 10 queries in one request, with typed results by name:
 const query = client
   .multiQueryBuilder()
   .query("games", "topGames", (games) =>
-    games.fields("name").sort((game) => game.rating, "desc").limit(5),
+    games
+      .fields("name")
+      .where((game) => game.rating_count.gte(500))
+      .sort((game) => game.rating, "desc")
+      .limit(5),
   )
   .count("platforms", "platformCount");
 

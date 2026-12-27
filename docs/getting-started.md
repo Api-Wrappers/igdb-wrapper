@@ -1,35 +1,23 @@
 # Getting Started
 
-This guide gets you from a fresh install to a typed IGDB request. The wrapper handles Twitch OAuth token requests for you; your app only provides Twitch application credentials.
-
-## Prerequisites
-
-igdb-wrapper requires **Node.js 22 or later**, or Bun.
-
-## Installation
+## Install
 
 ```bash
 npm install @api-wrappers/igdb-wrapper
-# or
-pnpm add @api-wrappers/igdb-wrapper
-# or
-yarn add @api-wrappers/igdb-wrapper
-# or
-bun add @api-wrappers/igdb-wrapper
 ```
 
----
+You need Node.js 22 or newer, or Bun.
 
-## Obtaining Credentials
+## Get credentials
 
-IGDB's API is proxied through Twitch. You'll need a free Twitch Developer account to get credentials.
+IGDB belongs to Twitch, so its credentials come from a free Twitch account.
 
-1. Go to [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps) and log in
+1. Go to [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps) and log in. Twitch asks you to turn on two-factor authentication first.
 2. Click **Register Your Application**
 3. Set the OAuth redirect URL to `http://localhost` (not used, just required)
 4. Copy your **Client ID** and generate a **Client Secret**
 
-Store them as environment variables. Do not commit real credentials to source control.
+Keep them in environment variables, and out of your repository.
 
 ```bash
 # .env
@@ -37,11 +25,9 @@ TWITCH_CLIENT_ID=your_client_id_here
 TWITCH_CLIENT_SECRET=your_client_secret_here
 ```
 
----
+## Create a client
 
-## Creating a Client
-
-Create the client once and reuse it across your app. The client caches Twitch access tokens and refreshes them automatically.
+Create one client and use it across your app. It gets a Twitch token when it needs one, and replaces it when it expires.
 
 ```ts
 import { IGDBClient } from "@api-wrappers/igdb-wrapper";
@@ -52,19 +38,9 @@ const client = new IGDBClient({
 });
 ```
 
-For scripts and short-lived jobs, call `dispose()` when the script exits so any internal timers or transports can clean up:
+Call `client.dispose()` when you no longer need it, so its plugins can clean up.
 
-```ts
-try {
-  // Run IGDB work.
-} finally {
-  await client.dispose();
-}
-```
-
----
-
-## Your First Query
+## Your first query
 
 ```ts
 const topGames = await client.games
@@ -87,9 +63,7 @@ for (const game of topGames) {
 
 Each record has exactly the shape you wrote in `.select()`. Fields IGDB may leave out, such as `rating`, are typed as possibly `undefined`.
 
----
-
-## Search Instead of Filter
+## Search
 
 Use `.search()` when you want IGDB's full-text search:
 
@@ -107,11 +81,9 @@ const games = await client.games
 
 `endpoint.search(term)` returns 50 records unless you set a limit.
 
----
+## Raw APICalypse
 
-## Raw APICalypse When You Need It
-
-Typed queries cover the common path, but IGDB has a large APICalypse surface. You can always use raw field paths or raw request bodies:
+When the builder is in the way, write a condition or the whole request yourself:
 
 ```ts
 const games = await client.games
@@ -128,11 +100,9 @@ limit 10;
 `);
 ```
 
----
+## Next
 
-## Next Steps
-
-- Learn the full query builder API in [Querying](./querying.md)
-- Copy task-focused recipes from [Examples](./examples.md)
-- Explore all available endpoints in [Endpoints](./endpoints.md)
-- Understand how errors are structured in [Error Handling](./error-handling.md)
+- [Querying](./querying.md): fields, filters, paging, and multi-query
+- [Examples](./examples.md): detail page, images, release dates, and syncing
+- [Endpoints](./endpoints.md): everything you can query
+- [Error Handling](./error-handling.md)

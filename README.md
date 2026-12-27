@@ -1,7 +1,7 @@
 <h1 align="center">@api-wrappers/igdb-wrapper</h1>
 
 <p align="center">
-  A type-safe IGDB client with a fluent query builder that keeps APICalypse out of fragile strings.
+  A type-safe IGDB client for TypeScript, with a query builder instead of APICalypse strings.
 </p>
 
 <p align="center">
@@ -12,7 +12,12 @@
   <a href="https://github.com/Api-Wrappers/igdb-wrapper/stargazers"><img alt="GitHub Repo stars" src="https://img.shields.io/github/stars/api-wrappers/igdb-wrapper"></a>
 </p>
 
-Query [IGDB](https://api-docs.igdb.com/), Twitch's game database, with a typed query builder. Results have exactly the type of the fields you asked for, misspelled fields do not compile, and tokens, rate limits and retries are handled.
+Query [IGDB](https://api-docs.igdb.com/), Twitch's game database: games, platforms, companies, release dates, and every other endpoint.
+
+- Results have exactly the type of the fields you asked for, and misspelled fields do not compile.
+- Gets and renews the Twitch token by itself.
+- Stays within IGDB's rate limit, and retries failed requests.
+- Helpers for images, release dates, store ids, and webhooks.
 
 > Upgrading from 1.x? See [Migrating to 2.0](./docs/migrating-to-v2.md).
 
@@ -123,23 +128,26 @@ const client = new IGDBClient({
 });
 ```
 
-## Recipes and guides
+## Docs
 
 | | |
 |---|---|
 | [Getting Started](./docs/getting-started.md) | Credentials and a first query |
 | [Querying](./docs/querying.md) | Fields, filters, paging, multi-query |
-| [Examples](./docs/examples.md) | Detail page, images, release dates, store ids, webhooks |
+| [Examples](./docs/examples.md) | Detail page, images, release dates, platform ids, syncing, webhooks |
 | [Endpoints](./docs/endpoints.md) | Every endpoint, and raw access |
 | [Error Handling](./docs/error-handling.md) | Error types and what is retried |
 | [Configuration](./docs/configuration.md) | Limits, caching, shared tokens, testing |
 | [API Reference](./docs/api-reference.md) | Method signatures |
 | [Migrating to 2.0](./docs/migrating-to-v2.md) | Every breaking change |
+| [Scripts](./examples/README.md) | Examples you can run |
 | [Roadmap](./ROADMAP.md) and [Contributing](./CONTRIBUTING.md) | |
+
+Using an AI coding tool? Point it at [llms.txt](./llms.txt).
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](https://github.com/Api-Wrappers/igdb-wrapper/blob/main/LICENSE) file for details.
+MIT. See [LICENSE](./LICENSE).
 
 <br/>
 

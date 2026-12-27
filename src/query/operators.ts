@@ -1,54 +1,80 @@
+import { ValidationError } from "@api-wrappers/api-core";
 import type {
 	Condition,
 	ConditionBuilder,
 	TextMatchOptions,
 } from "../types/query.types";
 
-function condition(raw: string): Condition {
-	return { raw };
-}
-
-export function formatValue(value: unknown): string {
-	if (typeof value === "string") return quoteString(value);
-	if (value === null) return "null";
-	return String(value);
-}
+/** IGDB ids start at 1, so these hold for no record and for every record. */
+export const MATCHES_NOTHING: Condition = { raw: "id = 0", constant: false };
+export const MATCHES_EVERYTHING: Condition = { raw: "id > 0", constant: true };
 
 export function quoteString(value: string): string {
 	return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
-function formatValues(values: unknown[], opener: string, closer: string): string {
-	return `${opener}${values.map(formatValue).join(",")}${closer}`;
+/** Brackets keep an `|` in the expression from absorbing its neighbours. */
+export function rawCondition(expression: string): Condition {
+	const trimmed = expression.trim().replace(/;$/, "").trimEnd();
+	if (!trimmed) throw new ValidationError("A raw condition cannot be empty");
+	return { raw: `(${trimmed})` };
 }
 
-function textOperator(options?: TextMatchOptions): "=" | "~" {
-	return options?.caseSensitive === false ? "~" : "=";
-}
+export function buildConditionBuilder(
+	field: string,
+): ConditionBuilder<string | number | boolean> {
+	const format = (value: unknown): string => {
+		if (typeof value === "string") return quoteString(value);
+		if (value === null || typeof value === "boolean") return String(value);
+		const number =
+			value instanceof Date ? Math.floor(value.getTime() / 1000) : value;
+		if (typeof number === "number" && Number.isFinite(number)) {
+			return String(number);
+		}
+		throw new ValidationError(
+			`Cannot compare ${field} with ${value instanceof Date ? "an invalid date" : String(value)}`,
+		);
+	};
+	const compare = (operator: string, value: unknown): Condition => ({
+		raw: `${field} ${operator} ${format(value)}`,
+	});
+	const compareList = (
+		operator: string,
+		values: ReadonlyArray<unknown>,
+		brackets: string,
+	): Condition => ({
+		raw: `${field} ${operator} ${brackets[0]}${values.map(format).join(",")}${brackets[1]}`,
+	});
+	const match = (options: TextMatchOptions | undefined, pattern: string) => ({
+		raw: `${field} ${options?.caseSensitive === false ? "~" : "="} ${pattern}`,
+	});
 
-export function buildConditionBuilder<T>(field: string): ConditionBuilder<T> {
 	return {
-		eq: (v) => condition(`${field} = ${formatValue(v)}`),
-		not: (v) => condition(`${field} != ${formatValue(v)}`),
-		gt: (v) => condition(`${field} > ${formatValue(v)}`),
-		gte: (v) => condition(`${field} >= ${formatValue(v)}`),
-		lt: (v) => condition(`${field} < ${formatValue(v)}`),
-		lte: (v) => condition(`${field} <= ${formatValue(v)}`),
-		in: (vals) => condition(`${field} = ${formatValues(vals, "(", ")")}`),
-		notIn: (vals) => condition(`${field} != ${formatValues(vals, "(", ")")}`),
-		contains: (v) => condition(`${field} = [${formatValue(v)}]`),
-		containsAll: (vals) =>
-			condition(`${field} = ${formatValues(vals, "[", "]")}`),
-		excludesAll: (vals) =>
-			condition(`${field} != ${formatValues(vals, "[", "]")}`),
-		exact: (vals) => condition(`${field} = ${formatValues(vals, "{", "}")}`),
-		isNull: () => condition(`${field} = null`),
-		notNull: () => condition(`${field} != null`),
-		startsWith: (value, options) =>
-			condition(`${field} ${textOperator(options)} ${quoteString(value)}*`),
-		endsWith: (value, options) =>
-			condition(`${field} ${textOperator(options)} *${quoteString(value)}`),
-		containsText: (value, options) =>
-			condition(`${field} ${textOperator(options)} *${quoteString(value)}*`),
+		eq: (value) => compare("=", value),
+		not: (value) => compare("!=", value),
+		gt: (value) => compare(">", value),
+		gte: (value) => compare(">=", value),
+		lt: (value) => compare("<", value),
+		lte: (value) => compare("<=", value),
+		in: (values) =>
+			values.length === 0 ? MATCHES_NOTHING : compareList("=", values, "()"),
+		notIn: (values) =>
+			values.length === 0
+				? MATCHES_EVERYTHING
+				: compareList("!=", values, "()"),
+		contains: (value) => compareList("=", [value], "[]"),
+		containsAll: (values) =>
+			values.length === 0 ? MATCHES_EVERYTHING : compareList("=", values, "[]"),
+		excludesAll: (values) =>
+			values.length === 0
+				? MATCHES_EVERYTHING
+				: compareList("!=", values, "[]"),
+		exact: (values) =>
+			values.length === 0 ? compare("=", null) : compareList("=", values, "{}"),
+		isNull: () => compare("=", null),
+		notNull: () => compare("!=", null),
+		startsWith: (value, options) => match(options, `${quoteString(value)}*`),
+		endsWith: (value, options) => match(options, `*${quoteString(value)}`),
+		containsText: (value, options) => match(options, `*${quoteString(value)}*`),
 	};
 }

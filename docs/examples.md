@@ -1,312 +1,186 @@
 # Examples
 
-These examples are written as copyable starting points. They assume you already have a client:
+These assume a `client`, as in [Getting Started](./getting-started.md). Runnable files are in [`examples/`](../examples).
+
+## Game detail page
+
+Everything for one page in one request, with cover art and a release date that is honest about its precision.
 
 ```ts
-import { IGDBClient } from "@api-wrappers/igdb-wrapper";
+import {
+  buildImageUrl,
+  getExternalGameId,
+  getFirstRelease,
+  getWebsiteUrl,
+} from "@api-wrappers/igdb-wrapper";
 
-const client = new IGDBClient({
-  clientId: process.env.TWITCH_CLIENT_ID!,
-  clientSecret: process.env.TWITCH_CLIENT_SECRET!,
+const game = await client.games.findBySlug("elden-ring", {
+  fields: [
+    "name",
+    "summary",
+    "cover.image_id",
+    "screenshots.image_id",
+    "genres.name",
+    "involved_companies.developer",
+    "involved_companies.company.name",
+    "first_release_date",
+    "release_dates.date",
+    "release_dates.date_format",
+    "release_dates.y",
+    "release_dates.m",
+    "websites.url",
+    "websites.type",
+    "external_games.uid",
+    "external_games.external_game_source",
+  ],
 });
+
+const page = {
+  title: game.name,
+  summary: game.summary,
+  cover: buildImageUrl(game.cover, { size: "cover_big", retina: true }),
+  screenshots: game.screenshots?.map((image) =>
+    buildImageUrl(image, { size: "screenshot_big" }),
+  ),
+  genres: game.genres?.map((genre) => genre.name),
+  developers: game.involved_companies
+    ?.filter((entry) => entry.developer)
+    .map((entry) => entry.company?.name),
+  release: getFirstRelease(game),
+  officialSite: getWebsiteUrl(game.websites),
+  steamAppId: getExternalGameId(game.external_games, "steam"),
+};
 ```
 
-For full files, see [`../examples`](../examples).
+## Release dates
 
----
-
-## Search for games
-
-Use `endpoint.search(term)` for IGDB full-text search. It returns a normal query builder, so you can still select fields, filter, sort, and limit.
+IGDB stores a placeholder day for vague dates: a game due "2027" has the timestamp of 31 December 2027. `getFirstRelease()` and `readReleaseDate()` return the real precision:
 
 ```ts
-const games = await client.games
-  .search("zelda")
-  .select((game) => ({
-    id: game.id,
-    name: game.name,
-    slug: game.slug,
-    rating: game.rating,
-    cover: {
-      imageId: game.cover.image_id,
-    },
-  }))
-  .where((game) => game.rating.gte(70))
-  .limit(10)
-  .execute();
-```
+import { type IGDBRelease } from "@api-wrappers/igdb-wrapper";
 
----
-
-## Get a game by ID
-
-Use `findById()` when you already have the IGDB ID. It returns the first
-matching game or throws `IGDBNotFoundError`.
-
-```ts
-const game = await client.games.findById(1942);
-
-console.log(game.name);
-```
-
----
-
-## Select fields for an app view
-
-Use `select()` to keep IGDB field paths typed while shaping the result for your
-application. The object keys become the returned TypeScript shape.
-
-```ts
-const games = await client.games
-  .query()
-  .select((game) => ({
-    id: game.id,
-    title: game.name,
-    summary: game.summary,
-    releaseDate: game.first_release_date,
-    cover: {
-      imageId: game.cover.image_id,
-    },
-  }))
-  .limit(12)
-  .execute();
-
-for (const game of games) {
-  console.log(game.title, game.releaseDate);
+function label(release: IGDBRelease): string {
+  switch (release.precision) {
+    case "day":
+      return release.date.toLocaleDateString("en-GB", { timeZone: "UTC" });
+    case "month":
+      return `${release.month}/${release.year}`;
+    case "quarter":
+      return `Q${release.quarter} ${release.year}`;
+    case "year":
+      return String(release.year);
+    case "tbd":
+      return "To be announced";
+  }
 }
 ```
 
----
+## Image URLs
 
-## Filter by rating, date, and platform
-
-APICalypse can express dense filters, but the typed helpers make common
-comparisons easier to maintain.
-
-```ts
-const games = await client.games
-  .query()
-  .select((game) => ({
-    name: game.name,
-    rating: game.rating,
-    releaseDate: game.first_release_date,
-  }))
-  .where((game) => [
-    game.rating.gte(80),
-    game.first_release_date.gte(1672531200),
-    game.platforms.containsAll([48, 6]),
-  ])
-  .limit(20)
-  .execute();
-```
-
-Use `whereRaw()` when the exact IGDB expression is clearer than a typed helper:
-
-```ts
-const consoleGames = await client.games
-  .query()
-  .fields("name", "platforms.name")
-  .whereRaw("platforms = {48,6}")
-  .limit(10)
-  .execute();
-```
-
----
-
-## Sort results
-
-```ts
-const topRated = await client.games
-  .query()
-  .select((game) => ({
-    name: game.name,
-    rating: game.rating,
-    ratingCount: game.rating_count,
-  }))
-  .where((game) => game.rating_count.gte(100))
-  .sort((game) => game.rating, "desc")
-  .limit(10)
-  .execute();
-```
-
----
-
-## Render cover images
-
-IGDB returns image IDs. Use `buildImageUrl()` to produce a CDN URL.
+`buildImageUrl()` takes an image id, or a record with one. It returns `undefined` when there is no image, so it is safe on optional covers.
 
 ```ts
 import { buildImageUrl } from "@api-wrappers/igdb-wrapper";
 
-const coverUrl = game.cover?.imageId
-  ? buildImageUrl(game.cover.imageId, {
-      size: "cover_big",
-      retina: true,
-      extension: "webp",
-    })
-  : null;
+const [game] = await client.games.search("hades").fields("cover.image_id").execute();
+
+const card = buildImageUrl(game?.cover, { size: "cover_big" });
+const sharp = buildImageUrl(game?.cover, { size: "cover_big", retina: true });
+const webp = buildImageUrl(game?.cover, { size: "720p", extension: "webp" });
 ```
 
----
+| Size | Pixels | Good for |
+|---|---|---|
+| `micro` | 35 x 35 | Inline icons |
+| `thumb` (default) | 90 x 90 | Small lists |
+| `cover_small` | 90 x 128 | Compact cards |
+| `cover_big` | 264 x 374 | Cover grids |
+| `logo_med` | 284 x 160 | Logos |
+| `screenshot_med` | 569 x 320 | Thumbnails |
+| `screenshot_big` | 889 x 500 | Galleries |
+| `screenshot_huge` | 1280 x 720 | Large views |
+| `720p`, `1080p` | up to 1280 x 720, 1920 x 1080 | Backgrounds |
 
-## Build a paginated UI query
+`retina: true` doubles the size. Extensions are `jpg` (default), `png` for transparency, and `webp`.
 
-Keep a reusable base query, then branch it into `execute()` and `count()`. Query builders are immutable, so `limit()` and `offset()` do not mutate the base query.
+## A page of results with a total
 
 ```ts
 const pageSize = 20;
 const pageIndex = 0;
 
-const baseQuery = client.games
+const query = client.games
   .query()
-  .select((game) => ({
-    id: game.id,
-    name: game.name,
-    rating: game.rating,
-    ratingCount: game.rating_count,
-  }))
+  .fields("name", "rating")
   .where((game) => game.rating_count.gte(100))
   .sort((game) => game.rating, "desc");
 
-const [items, total] = await Promise.all([
-  baseQuery.limit(pageSize).offset(pageIndex * pageSize).execute(),
-  baseQuery.count(),
+const [games, total] = await Promise.all([
+  query.limit(pageSize).offset(pageIndex * pageSize).execute(),
+  query.count(),
 ]);
 ```
 
----
-
-## Stream all pages
-
-Use `paginate()` for jobs, imports, and background syncs where you want to walk through every page until IGDB returns fewer records than requested.
+## Match games from another store
 
 ```ts
-for await (const page of client.games
+import { IGDB_EXTERNAL_GAME_SOURCES } from "@api-wrappers/igdb-wrapper";
+
+const steamAppIds = ["1245620", "1145360"];
+
+const matches = client.externalGames
   .query()
-  .select((game) => ({ id: game.id, name: game.name }))
-  .where((game) => game.first_release_date.notNull())
-  .paginate(100)) {
-  for (const game of page) {
-    console.log(game.id, game.name);
-  }
+  .fields("uid", "game.name")
+  .where((entry) => [
+    entry.external_game_source.eq(IGDB_EXTERNAL_GAME_SOURCES.steam),
+    entry.uid.in(steamAppIds),
+  ]);
+
+const byAppId = new Map<string | undefined, string | undefined>();
+for await (const { uid, game } of matches.paginate()) {
+  byAppId.set(uid, game?.name);
 }
 ```
 
----
+## Search as the user types
 
-## Mix typed and raw filters
-
-Use typed helpers for the readable parts and raw APICalypse for expressions that are more compact in IGDB syntax.
+Cancel the request for the previous keystroke:
 
 ```ts
-const games = await client.games
-  .query()
-  .fields("name", "platforms.name", "genres.name", "cover.image_id")
-  .where((game) => game.rating.gte(80))
-  .whereRaw("platforms = {48,6}")
-  .limit(10)
-  .execute();
-```
+let current: AbortController | undefined;
 
----
-
-## Inspect the generated APICalypse
-
-`raw()` returns the compiled query string. `explain()` logs it and returns the same builder so you can keep chaining.
-
-```ts
-const query = client.games
-  .query()
-  .where((game) => game.rating.gte(90))
-  .sort((game) => game.rating, "desc")
-  .limit(5);
-
-console.log(query.raw());
-
-const games = await query.explain().execute();
-```
-
----
-
-## Fetch endpoint metadata
-
-Use metadata while building admin tools, schema explorers, or diagnostics.
-
-```ts
-const fields = await client.games.meta();
-
-for (const field of fields) {
-  console.log(field.name, field.type);
+async function search(term: string) {
+  current?.abort();
+  current = new AbortController();
+  return client.games
+    .search(term)
+    .fields("name", "cover.image_id")
+    .limit(10)
+    .execute({ signal: current.signal });
 }
 ```
-
----
-
-## Multi-query
-
-Multi-query is useful when a screen needs several unrelated datasets in one IGDB request. This wrapper exposes IGDB's raw multi-query body through `client.multiQuery()`; a typed multi-query builder is not available yet.
-
-```ts
-const response = await client.multiQuery(`
-query games "Top Games" {
-  fields name,rating;
-  sort rating desc;
-  limit 5;
-};
-
-query platforms/count "Platform Count" {
-};
-`);
-
-const topGames = response.find((entry) => entry.name === "Top Games")?.result;
-const platformCount = response.find(
-  (entry) => entry.name === "Platform Count",
-)?.count;
-```
-
----
-
-## Handle expected errors
-
-```ts
-import {
-  IGDBAuthError,
-  IGDBNotFoundError,
-  IGDBRateLimitError,
-  IGDBValidationError,
-} from "@api-wrappers/igdb-wrapper";
-
-try {
-  const game = await client.games.findById(999999999);
-  console.log(game.name);
-} catch (error) {
-  if (error instanceof IGDBNotFoundError) {
-    console.log("No game found");
-  } else if (error instanceof IGDBAuthError) {
-    console.error("Check TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET");
-  } else if (error instanceof IGDBRateLimitError) {
-    console.error(`Rate limited. Retry after ${error.retryAfterMs ?? 0}ms`);
-  } else if (error instanceof IGDBValidationError) {
-    throw error;
-  } else {
-    throw error;
-  }
-}
-```
-
----
 
 ## Webhooks
 
 ```ts
-const webhook = await client.createWebhook("games", {
-  method: "create",
-  secret: process.env.IGDB_WEBHOOK_SECRET!,
-  url: "https://example.com/igdb/webhooks/games",
+import { verifyWebhookSecret } from "@api-wrappers/igdb-wrapper";
+
+const secret = process.env.IGDB_WEBHOOK_SECRET!;
+
+await client.createWebhook("games", {
+  method: "update",
+  secret,
+  url: "https://example.com/igdb",
 });
 
-await client.testWebhook("games", webhook.id, 1942);
-
-const hooks = await client.listWebhooks();
-console.log(hooks.map((hook) => hook.url));
+export async function POST(request: Request): Promise<Response> {
+  if (!verifyWebhookSecret(request.headers, secret)) {
+    return new Response(null, { status: 401 });
+  }
+  const game: { id: number } = await request.json();
+  console.log("Updated", game.id);
+  return new Response();
+}
 ```
+
+IGDB turns a webhook off after 5 failed deliveries. Register it again to turn it back on.

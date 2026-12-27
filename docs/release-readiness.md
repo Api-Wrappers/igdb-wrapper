@@ -7,20 +7,14 @@ the wrapper.
 ## Required Checks
 
 - [ ] `bun install` completes with the checked-in lockfile.
-- [ ] `bun run typecheck` passes.
-- [ ] `bun run test` passes.
-- [ ] `bun run build` passes and emits `dist/`.
-- [ ] `bun run check` passes.
-- [ ] `bun run verify` passes and includes a package dry-run.
-- [ ] `bun run prepublishOnly` passes when the script exists.
+- [ ] `bun run verify` passes. It lints, typechecks, tests, compiles the docs,
+  builds, and checks the package.
+- [ ] `bun run test:live` passes against the real API.
 - [ ] `npm pack --dry-run` or equivalent confirms the package contains `dist/`,
   `docs/`, `examples/`, `README.md`, `CHANGELOG.md`, and `LICENSE`.
 
 ## Documentation Checks
 
-- [ ] README opening explains why raw APICalypse strings are brittle.
-- [ ] README includes a before/after raw APICalypse and query-builder example.
-- [ ] Docs do not show unsupported query-builder syntax.
 - [ ] `docs/examples.md` covers search, ID lookup, field selection, filtering,
   sorting, pagination, image URLs, and multi-query.
 - [ ] Raw-only features are described as raw-only.

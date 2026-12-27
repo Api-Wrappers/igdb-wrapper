@@ -1,127 +1,126 @@
-import { ApiError, createClient } from "@api-wrappers/api-core";
-import type { ClientConfig } from "@api-wrappers/api-core";
-import { IGDBAuthError } from "../errors";
+import {
+	AuthError,
+	type BaseHttpClient,
+	type ClientConfig,
+	createClient,
+	isApiError,
+	type MaybePromise,
+} from "@api-wrappers/api-core";
+import { describeErrorBody } from "../http/errorBody";
 
 const TOKEN_BUFFER_MS = 60_000;
 const TWITCH_AUTH_BASE = "https://id.twitch.tv";
 
-interface TokenCache {
+export interface IGDBToken {
 	accessToken: string;
+	/** Unix time in milliseconds. */
 	expiresAt: number;
+}
+
+/**
+ * Shares the access token between processes, so serverless functions do not
+ * request one on every cold start. The token is a credential: store it safely.
+ */
+export interface IGDBTokenStore {
+	get(): MaybePromise<IGDBToken | null | undefined>;
+	set(token: IGDBToken): MaybePromise<void>;
+}
+
+export interface AuthManagerOptions
+	extends Pick<
+		ClientConfig,
+		"fetch" | "logger" | "retry" | "timeoutMs" | "transport"
+	> {
+	clientId: string;
+	clientSecret: string;
+	tokenStore?: IGDBTokenStore;
 }
 
 interface TwitchTokenResponse {
 	access_token: string;
 	expires_in: number;
-	token_type: string;
-}
-
-export interface AuthConfig {
-	clientId: string;
-	clientSecret: string;
-	fetch?: ClientConfig["fetch"];
-	timeoutMs?: number;
-	logger?: ClientConfig["logger"];
 }
 
 export class AuthManager {
-	readonly #config: AuthConfig;
-	readonly #client: ReturnType<typeof createClient>;
-	#cache: TokenCache | null = null;
-	#refreshPromise: Promise<string> | null = null;
+	readonly #client: BaseHttpClient;
+	readonly #credentials: Record<string, string>;
+	readonly #store: IGDBTokenStore | undefined;
+	#token: IGDBToken | undefined;
+	#rejectedToken: string | undefined;
+	#pending: Promise<string> | undefined;
 
-	constructor(config: AuthConfig) {
-		this.#config = config;
-		this.#client = createClient({
-			baseUrl: TWITCH_AUTH_BASE,
-			defaultHeaders: {
-				accept: "application/json",
-				"content-type": "application/x-www-form-urlencoded",
-			},
-			fetch: config.fetch,
-			logger: config.logger,
-			timeoutMs: config.timeoutMs,
-		});
+	constructor(options: AuthManagerOptions) {
+		const { clientId, clientSecret, tokenStore, ...config } = options;
+		this.#credentials = {
+			client_id: clientId,
+			client_secret: clientSecret,
+			grant_type: "client_credentials",
+		};
+		this.#store = tokenStore;
+		this.#client = createClient({ ...config, baseUrl: TWITCH_AUTH_BASE });
 	}
 
 	async getAccessToken(): Promise<string> {
-		if (this.#cache && Date.now() < this.#cache.expiresAt - TOKEN_BUFFER_MS) {
-			return this.#cache.accessToken;
-		}
-
-		this.#refreshPromise ??= this.#refresh().finally(() => {
-			this.#refreshPromise = null;
+		if (isUsable(this.#token)) return this.#token.accessToken;
+		this.#pending ??= this.#load().finally(() => {
+			this.#pending = undefined;
 		});
+		return this.#pending;
+	}
 
-		return this.#refreshPromise;
+	/** Drops a token IGDB no longer accepts. */
+	reject(accessToken: string): void {
+		this.#rejectedToken = accessToken;
+		if (this.#token?.accessToken === accessToken) this.#token = undefined;
 	}
 
 	dispose(): Promise<void> {
 		return this.#client.dispose();
 	}
 
-	async #refresh(): Promise<string> {
-		let data: TwitchTokenResponse;
-
-		try {
-			data = await this.#client.post<TwitchTokenResponse>(
-				"/oauth2/token",
-				undefined,
-				{
-					query: {
-						client_id: this.#config.clientId,
-						client_secret: this.#config.clientSecret,
-						grant_type: "client_credentials",
-					},
-				},
-			);
-		} catch (error) {
-			throw toAuthError(error);
+	async #load(): Promise<string> {
+		const stored = await this.#store?.get();
+		if (isUsable(stored) && stored.accessToken !== this.#rejectedToken) {
+			this.#token = stored;
+		} else {
+			this.#token = await this.#request();
+			await this.#store?.set(this.#token);
 		}
+		return this.#token.accessToken;
+	}
 
-		this.#cache = {
-			accessToken: data.access_token,
-			expiresAt: Date.now() + data.expires_in * 1000,
-		};
-
-		return this.#cache.accessToken;
+	async #request(): Promise<IGDBToken> {
+		try {
+			const data = await this.#client.post<TwitchTokenResponse>(
+				"/oauth2/token",
+				new URLSearchParams(this.#credentials),
+				{ idempotent: true },
+			);
+			return {
+				accessToken: data.access_token,
+				expiresAt: Date.now() + data.expires_in * 1000,
+			};
+		} catch (error) {
+			// Twitch answers 400 for an unknown client id and 403 for a wrong secret.
+			if (isApiError(error) && [400, 401, 403].includes(error.status)) {
+				const reason = describeErrorBody(error.responseBody);
+				throw new AuthError(
+					`Twitch rejected the IGDB credentials${reason ? `: ${reason}` : ""}`,
+					error.status,
+					error.responseBody,
+					error,
+					error,
+				);
+			}
+			throw error;
+		}
 	}
 }
 
-function toAuthError(error: unknown): IGDBAuthError {
-	const cause = unwrapPluginError(error);
-	if (cause instanceof IGDBAuthError) return cause;
-
-	if (cause instanceof ApiError) {
-		return new IGDBAuthError(
-			`Token fetch failed: ${cause.status} ${formatBody(cause.responseBody)}`,
-		);
-	}
-
-	if (cause instanceof Error) {
-		return new IGDBAuthError(`Token fetch failed: ${cause.message}`);
-	}
-
-	return new IGDBAuthError(`Token fetch failed: ${String(cause)}`);
-}
-
-function unwrapPluginError(error: unknown): unknown {
-	if (
-		error instanceof Error &&
-		error.name === "PluginError" &&
-		error.cause !== undefined
-	) {
-		return unwrapPluginError(error.cause);
-	}
-	return error;
-}
-
-function formatBody(body: unknown): string {
-	if (body === undefined) return "";
-	if (typeof body === "string") return body;
-	try {
-		return JSON.stringify(body);
-	} catch {
-		return String(body);
-	}
+function isUsable(token: IGDBToken | null | undefined): token is IGDBToken {
+	return (
+		token !== null &&
+		token !== undefined &&
+		Date.now() < token.expiresAt - TOKEN_BUFFER_MS
+	);
 }

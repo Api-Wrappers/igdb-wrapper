@@ -5,25 +5,37 @@ on:
   push:
     branches:
       - main
+      - v2
 
 permissions:
   contents: read
 
 jobs:
   validate:
+    name: Verify (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Run standard checks
-        run: bun run check
+      - name: Verify package
+        run: bun run verify

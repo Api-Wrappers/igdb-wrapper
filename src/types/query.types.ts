@@ -1,43 +1,89 @@
-export type SelectProxy<T> = {
-	[K in keyof T]-?: NonNullable<T[K]> extends Array<infer U>
-		? SelectProxy<NonNullable<U>> & { $all: SelectProxyLeaf }
-		: NonNullable<T[K]> extends object
-			? SelectProxy<NonNullable<T[K]>> & { $all: SelectProxyLeaf }
-			: NonNullable<T[K]>;
-} & { $all: SelectProxyLeaf };
+import type { AllFields } from "./result.types";
 
-// Opaque marker type — the proxy returns this when .$all is accessed.
-// extractFieldPaths reads FIELD_PATH from it just like any other leaf.
-export type SelectProxyLeaf = { readonly __leaf: unique symbol };
+declare const FIELD_VALUE: unique symbol;
 
-export type WhereProxy<T> = {
-	[K in keyof T]-?: NonNullable<T[K]> extends Array<infer U>
-		? WhereProxy<NonNullable<U>> & ConditionBuilder<ConditionValue<U>>
-		: NonNullable<T[K]> extends object
-			? WhereProxy<NonNullable<T[K]>> &
-					ConditionBuilder<ConditionValue<NonNullable<T[K]>>>
-			: ConditionBuilder<ConditionValue<NonNullable<T[K]>>>;
+/** Stands for a field inside `select()`. Carries the type it will return. */
+export interface FieldRef<T> {
+	readonly [FIELD_VALUE]: T;
+}
+
+export interface SelectShape {
+	readonly [key: string]: FieldRef<unknown> | SelectShape;
+}
+
+/** The record a `select()` shape returns. */
+export type SelectResult<TShape> =
+	TShape extends FieldRef<infer TValue>
+		? TValue
+		: { [K in keyof TShape]: SelectResult<TShape[K]> };
+
+type Many<T, TMany extends boolean> =
+	| (TMany extends true ? Array<T> : T)
+	| undefined;
+
+type SelectRelation<TModel, TMany extends boolean> = SelectProxy<
+	TModel,
+	TMany
+> &
+	FieldRef<Many<number, TMany>> & {
+		/** Every field of the related record. */
+		readonly $all: FieldRef<Many<AllFields<TModel>, TMany>>;
+		/** Picks a shape from the related record, or from each one in a list. */
+		select<const TShape extends SelectShape>(
+			selector: (relation: SelectProxy<TModel>) => TShape,
+		): FieldRef<Many<SelectResult<TShape>, TMany>>;
+	};
+
+type SelectNode<T, TMany extends boolean> = unknown extends T
+	? FieldRef<unknown>
+	: NonNullable<T> extends ReadonlyArray<infer TItem>
+		? NonNullable<TItem> extends object
+			? SelectRelation<NonNullable<TItem>, true>
+			: FieldRef<Array<NonNullable<TItem>> | undefined>
+		: NonNullable<T> extends object
+			? SelectRelation<NonNullable<T>, TMany>
+			: FieldRef<TMany extends true ? Many<NonNullable<T>, true> : T>;
+
+/**
+ * The argument of `select()` and `sort()`. Reading through a list, as in
+ * `game.videos.name`, gives a list of values.
+ */
+export type SelectProxy<TModel, TMany extends boolean = false> = {
+	readonly [K in keyof TModel]-?: SelectNode<TModel[K], TMany>;
 };
 
-export type ConditionValue<T> = T extends null | undefined
-	? T
-	: T extends string | number | boolean
-		? T
-		: number;
+export type WhereProxy<TModel> = {
+	readonly [K in keyof TModel]-?: WhereNode<TModel[K]>;
+};
 
-export interface ConditionBuilder<_T> {
-	eq(value: _T | null): Condition;
-	not(value: _T | null): Condition;
-	gt(value: _T): Condition;
-	gte(value: _T): Condition;
-	lt(value: _T): Condition;
-	lte(value: _T): Condition;
-	in(values: _T[]): Condition;
-	notIn(values: _T[]): Condition;
-	contains(value: _T): Condition;
-	containsAll(values: _T[]): Condition;
-	excludesAll(values: _T[]): Condition;
-	exact(values: _T[]): Condition;
+type WhereNode<T> = unknown extends T
+	? ConditionBuilder<string | number | boolean>
+	: NonNullable<T> extends ReadonlyArray<infer TItem>
+		? WhereField<NonNullable<TItem>>
+		: WhereField<NonNullable<T>>;
+
+type WhereField<T> = [T] extends [object]
+	? WhereProxy<T> & ConditionBuilder<number>
+	: ConditionBuilder<T>;
+
+/** Dates are sent as Unix seconds, which is how IGDB stores them. */
+export type ConditionValue<T> = T extends number ? number | Date : T;
+
+export interface ConditionBuilder<T> {
+	eq(value: ConditionValue<T> | null): Condition;
+	not(value: ConditionValue<T> | null): Condition;
+	gt(value: ConditionValue<T>): Condition;
+	gte(value: ConditionValue<T>): Condition;
+	lt(value: ConditionValue<T>): Condition;
+	lte(value: ConditionValue<T>): Condition;
+	/** Matches any of the values. An empty list matches nothing. */
+	in(values: ReadonlyArray<ConditionValue<T>>): Condition;
+	/** Matches none of the values. An empty list matches everything. */
+	notIn(values: ReadonlyArray<ConditionValue<T>>): Condition;
+	contains(value: ConditionValue<T>): Condition;
+	containsAll(values: ReadonlyArray<ConditionValue<T>>): Condition;
+	excludesAll(values: ReadonlyArray<ConditionValue<T>>): Condition;
+	exact(values: ReadonlyArray<ConditionValue<T>>): Condition;
 	isNull(): Condition;
 	notNull(): Condition;
 	startsWith(value: string, options?: TextMatchOptions): Condition;
@@ -46,21 +92,11 @@ export interface ConditionBuilder<_T> {
 }
 
 export interface Condition {
-	raw: string;
+	readonly raw: string;
+	/** Set when the result is the same for every record, as with `in([])`. */
+	readonly constant?: boolean;
 }
 
 export interface TextMatchOptions {
 	caseSensitive?: boolean;
 }
-
-export type SelectorOutput<TModel, TShape> = TShape extends Record<
-	string,
-	unknown
->
-	? { [K in keyof TShape]: TShape[K] }
-	: never;
-
-export type InferShape<
-	TProxy,
-	TSelector extends (proxy: TProxy) => unknown,
-> = ReturnType<TSelector>;

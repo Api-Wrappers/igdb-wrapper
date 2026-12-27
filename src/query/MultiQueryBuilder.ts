@@ -1,16 +1,31 @@
-import { IGDBValidationError } from "../errors";
+import { ValidationError } from "@api-wrappers/api-core";
 import type { IGDBEndpoint } from "../endpoints/Endpoint";
+import type { IGDBAnyEntity, IGDBPathModel } from "../endpoints/modelMap";
 import type { IGDBEndpointPath } from "../endpoints/registry";
 import type { IGDBEntity } from "../types/models";
+import { trimSlashes } from "../utils/trimSlashes";
 import { QueryBuilder } from "./QueryBuilder";
 
-type EndpointInput<TModel extends IGDBEntity> =
-	| IGDBEndpoint<TModel>
-	| IGDBEndpointPath
-	| string;
-type QueryFactory<TModel extends IGDBEntity> = (
+const MAX_QUERIES = 10;
+
+type BuildQuery<TModel, TShape> = (
 	query: QueryBuilder<TModel>,
-) => QueryBuilder<TModel, unknown>;
+) => QueryBuilder<TModel, TShape>;
+
+/** What a block needs from any query, whatever its model. */
+type AnyBuildQuery = (query: never) => {
+	raw(): string;
+	readRecords(records: ReadonlyArray<unknown>): Array<unknown>;
+};
+
+type Named<TName extends string, T> = { readonly [K in TName]: T };
+
+/** One entry of IGDB's own multi-query response. */
+export interface MultiQueryResult<T = IGDBAnyEntity> {
+	name: string;
+	result?: Array<T>;
+	count?: number;
+}
 
 export interface MultiQueryBlock {
 	endpoint: string;
@@ -20,60 +35,103 @@ export interface MultiQueryBlock {
 }
 
 export interface MultiQueryDebugInfo {
-	blocks: MultiQueryBlock[];
+	blocks: Array<MultiQueryBlock>;
 	query: string;
 }
 
-export class MultiQueryBuilder {
-	readonly #blocks: MultiQueryBlock[];
+interface Block extends MultiQueryBlock {
+	readRecords: (records: ReadonlyArray<unknown>) => Array<unknown>;
+}
 
-	constructor(blocks: MultiQueryBlock[] = []) {
+/**
+ * Combines up to 10 queries into one request. Every method returns a new
+ * builder, whose type collects the result of each named query.
+ */
+// biome-ignore lint/complexity/noBannedTypes: no named results yet
+export class MultiQueryBuilder<TResults = {}> {
+	readonly #blocks: ReadonlyArray<Block>;
+
+	constructor(blocks: ReadonlyArray<Block> = []) {
 		this.#blocks = blocks;
 	}
 
-	query<TModel extends IGDBEntity>(
+	query<TModel extends IGDBEntity, const TName extends string, TShape>(
 		endpoint: IGDBEndpoint<TModel>,
+		name: TName,
+		build: BuildQuery<TModel, TShape>,
+	): MultiQueryBuilder<TResults & Named<TName, Array<TShape>>>;
+	query<
+		const TPath extends IGDBEndpointPath,
+		const TName extends string,
+		TShape,
+	>(
+		endpoint: TPath,
+		name: TName,
+		build: BuildQuery<IGDBPathModel<TPath>, TShape>,
+	): MultiQueryBuilder<TResults & Named<TName, Array<TShape>>>;
+	query<const TName extends string, TShape>(
+		endpoint: string,
+		name: TName,
+		build: BuildQuery<IGDBAnyEntity, TShape>,
+	): MultiQueryBuilder<TResults & Named<TName, Array<TShape>>>;
+	query(
+		endpoint: { readonly path: string } | string,
 		name: string,
-		build: QueryFactory<TModel>,
-	): MultiQueryBuilder;
-	query<TModel extends IGDBEntity = IGDBEntity>(
-		endpoint: IGDBEndpointPath | string,
-		name: string,
-		build: QueryFactory<TModel>,
-	): MultiQueryBuilder;
-	query<TModel extends IGDBEntity = IGDBEntity>(
-		endpoint: EndpointInput<TModel>,
-		name: string,
-		build: QueryFactory<TModel>,
-	): MultiQueryBuilder {
-		return this.#add(endpoint, name, build, false);
+		build: AnyBuildQuery,
+	): MultiQueryBuilder<unknown> {
+		return this.#add(endpointPath(endpoint), name, build, false);
 	}
 
-	count<TModel extends IGDBEntity>(
+	count<TModel extends IGDBEntity, const TName extends string>(
 		endpoint: IGDBEndpoint<TModel>,
+		name: TName,
+		build?: BuildQuery<TModel, unknown>,
+	): MultiQueryBuilder<TResults & Named<TName, number>>;
+	count<const TPath extends IGDBEndpointPath, const TName extends string>(
+		endpoint: TPath,
+		name: TName,
+		build?: BuildQuery<IGDBPathModel<TPath>, unknown>,
+	): MultiQueryBuilder<TResults & Named<TName, number>>;
+	count<const TName extends string>(
+		endpoint: string,
+		name: TName,
+		build?: BuildQuery<IGDBAnyEntity, unknown>,
+	): MultiQueryBuilder<TResults & Named<TName, number>>;
+	count(
+		endpoint: { readonly path: string } | string,
 		name: string,
-		build?: QueryFactory<TModel>,
-	): MultiQueryBuilder;
-	count<TModel extends IGDBEntity = IGDBEntity>(
-		endpoint: IGDBEndpointPath | string,
-		name: string,
-		build?: QueryFactory<TModel>,
-	): MultiQueryBuilder;
-	count<TModel extends IGDBEntity = IGDBEntity>(
-		endpoint: EndpointInput<TModel>,
-		name: string,
-		build: QueryFactory<TModel> = (query) => query,
-	): MultiQueryBuilder {
+		build: AnyBuildQuery = (query) => query,
+	): MultiQueryBuilder<unknown> {
 		return this.#add(`${endpointPath(endpoint)}/count`, name, build, true);
 	}
 
+	/** The compiled multi-query body. */
 	raw(): string {
-		return this.#blocks.map(compileBlock).join("\n");
+		return this.#blocks
+			.map(
+				({ endpoint, name, query }) =>
+					`query ${endpoint} ${JSON.stringify(name)} {\n${query}\n};`,
+			)
+			.join("\n");
+	}
+
+	/** Turns IGDB's response into an object keyed by query name. */
+	readResults(response: ReadonlyArray<MultiQueryResult<unknown>>): TResults {
+		const byName = new Map(response.map((entry) => [entry.name, entry]));
+		return Object.fromEntries(
+			this.#blocks.map(({ name, count, readRecords }) => {
+				const entry = byName.get(name);
+				return [
+					name,
+					count ? (entry?.count ?? 0) : readRecords(entry?.result ?? []),
+				];
+			}),
+		) as TResults;
 	}
 
 	inspect(): MultiQueryDebugInfo {
 		return {
-			blocks: this.#blocks.map((block) => ({ ...block })),
+			blocks: this.#blocks.map(({ readRecords: _, ...block }) => block),
 			query: this.raw(),
 		};
 	}
@@ -82,54 +140,48 @@ export class MultiQueryBuilder {
 		return this.inspect();
 	}
 
-	#add<TModel extends IGDBEntity>(
-		endpoint: EndpointInput<TModel>,
+	#add(
+		endpoint: string,
 		name: string,
-		build: QueryFactory<TModel>,
+		build: AnyBuildQuery,
 		count: boolean,
-	): MultiQueryBuilder {
-		if (this.#blocks.length >= 10) {
-			throw new IGDBValidationError(
-				"multi-query supports at most 10 queries per IGDB request",
+	): MultiQueryBuilder<unknown> {
+		if (this.#blocks.length >= MAX_QUERIES) {
+			throw new ValidationError(
+				`A multi-query holds at most ${MAX_QUERIES} queries`,
 			);
 		}
-
-		const normalizedName = name.trim();
-		if (!normalizedName) {
-			throw new IGDBValidationError("multi-query name is required");
+		if (!name.trim())
+			throw new ValidationError("A multi-query name is required");
+		if (this.#blocks.some((block) => block.name === name)) {
+			throw new ValidationError(`Two multi-queries are named "${name}"`);
 		}
 
+		const refuse = async () => {
+			throw new ValidationError(
+				"Queries inside a multi-query cannot run on their own",
+			);
+		};
 		const query = build(
-			new QueryBuilder<TModel>(async () => {
-				throw new IGDBValidationError(
-					"multi-query blocks cannot be executed directly",
-				);
-			}),
-		).raw();
-
+			new QueryBuilder({
+				path: endpoint,
+				execute: refuse,
+				count: refuse,
+			}) as never,
+		);
 		return new MultiQueryBuilder([
 			...this.#blocks,
 			{
 				count,
-				endpoint: endpointPath(endpoint),
-				name: normalizedName,
-				query,
+				endpoint,
+				name,
+				query: query.raw(),
+				readRecords: (records) => query.readRecords(records),
 			},
 		]);
 	}
 }
 
-function compileBlock(block: MultiQueryBlock): string {
-	return `query ${block.endpoint} ${JSON.stringify(block.name)} {\n${block.query}\n};`;
-}
-
-function endpointPath<TModel extends IGDBEntity>(
-	endpoint: EndpointInput<TModel>,
-): string {
-	if (typeof endpoint === "string") return stripSlashes(endpoint);
-	return endpoint.path;
-}
-
-function stripSlashes(endpoint: IGDBEndpointPath | string): string {
-	return endpoint.replace(/^\/+/, "").replace(/\/+$/, "");
+function endpointPath(endpoint: { readonly path: string } | string): string {
+	return typeof endpoint === "string" ? trimSlashes(endpoint) : endpoint.path;
 }

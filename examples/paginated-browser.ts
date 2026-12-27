@@ -18,7 +18,10 @@ try {
 		.sort((game) => game.rating, "desc");
 
 	const [items, total] = await Promise.all([
-		baseQuery.limit(pageSize).offset(pageIndex * pageSize).execute(),
+		baseQuery
+			.limit(pageSize)
+			.offset(pageIndex * pageSize)
+			.execute(),
 		baseQuery.count(),
 	]);
 

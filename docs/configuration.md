@@ -1,144 +1,6 @@
 # Configuration
 
-`IGDBClient` accepts an `IGDBClientConfig` object. Only `clientId` and
-`clientSecret` are required. HTTP execution is powered by
-`@api-wrappers/api-core`.
-
-The default configuration is intended to be production-safe for normal IGDB usage. Reach for these options when you need stricter timeouts, custom fetch behavior, additional api-core plugins, or different retry/rate-limit behavior.
-
-```ts
-interface IGDBClientConfig {
-  clientId: string;
-  clientSecret: string;
-  retry?: Partial<RetryConfig>;
-  rateLimit?: RateLimitPluginOptions;
-  timeoutMs?: number;
-  fetch?: typeof globalThis.fetch;
-  transport?: Transport;
-  plugins?: ApiPlugin[];
-  logger?: LoggerInterface;
-}
-```
-
----
-
-## Retry
-
-The client retries transient failures with api-core's retry loop. Defaults are
-`maxAttempts: 3` and `delayMs: 300`. Backoff is exponential, and api-core uses
-jitter unless you set `jitter: false`.
-
-```ts
-interface RetryConfig {
-  maxAttempts: number;
-  delayMs?: number;
-  jitter?: boolean;
-  retriableStatusCodes?: number[];
-}
-```
-
-**Example - more aggressive retries:**
-
-```ts
-const client = new IGDBClient({
-  clientId: "...",
-  clientSecret: "...",
-  retry: {
-    maxAttempts: 5,
-    delayMs: 500,
-  },
-});
-```
-
-**Example - disable retries:**
-
-```ts
-retry: { maxAttempts: 1 }
-```
-
----
-
-## Rate Limiting
-
-The built-in rate limiter uses api-core's rate limit plugin. Defaults are
-`maxConcurrent: 8`, `maxRequestsPerInterval: 4`, `intervalMs: 1000`, and
-`minTimeMs: 250`, matching IGDB's documented 4 requests-per-second rate limit
-and 8 open-request concurrency limit.
-
-```ts
-interface RateLimitPluginOptions {
-  maxConcurrent?: number;
-  minTimeMs?: number;
-  maxRequestsPerInterval?: number;
-  intervalMs?: number;
-}
-```
-
-**Example - more conservative limits:**
-
-```ts
-const client = new IGDBClient({
-  clientId: "...",
-  clientSecret: "...",
-  rateLimit: {
-    maxConcurrent: 2,
-    minTimeMs: 500,
-  },
-});
-```
-
-**Example - higher throughput:**
-
-```ts
-rateLimit: {
-  maxConcurrent: 8,
-  maxRequestsPerInterval: 4,
-  intervalMs: 1000,
-}
-```
-
----
-
-## Core Options
-
-The wrapper forwards these api-core options to the IGDB HTTP client:
-
-- `timeoutMs` sets a request timeout.
-- `fetch` swaps the fetch implementation and is also used for Twitch token
-  requests.
-- `transport` replaces the IGDB request transport.
-- `plugins` appends additional api-core plugins after the built-in rate limit
-  and auth plugins.
-- `logger` controls api-core diagnostic logging.
-
-### Custom fetch
-
-Pass `fetch` when you need to run through a custom HTTP stack, add test doubles, or use a runtime-specific implementation. The same function is used for Twitch token requests and IGDB API requests.
-
-```ts
-const client = new IGDBClient({
-  clientId: "...",
-  clientSecret: "...",
-  fetch: async (input, init) => {
-    console.log("IGDB request:", input);
-    return fetch(input, init);
-  },
-});
-```
-
-### Timeouts
-
-```ts
-const client = new IGDBClient({
-  clientId: "...",
-  clientSecret: "...",
-  timeoutMs: 10_000,
-});
-```
-
----
-
-## Full Example
+Only `clientId` and `clientSecret` are required.
 
 ```ts
 import { IGDBClient } from "@api-wrappers/igdb-wrapper";
@@ -146,14 +8,100 @@ import { IGDBClient } from "@api-wrappers/igdb-wrapper";
 const client = new IGDBClient({
   clientId: process.env.TWITCH_CLIENT_ID!,
   clientSecret: process.env.TWITCH_CLIENT_SECRET!,
-  retry: {
-    maxAttempts: 4,
-    delayMs: 400,
-  },
-  rateLimit: {
-    maxConcurrent: 3,
-    minTimeMs: 350,
-  },
   timeoutMs: 10_000,
+  retry: { maxAttempts: 5 },
+});
+```
+
+| Option | Default | |
+|---|---|---|
+| `timeoutMs` | none | Limit for each attempt |
+| `deadlineMs` | none | Limit for a whole call, with queueing and retries |
+| `retry` | 3 attempts, from 300 ms, doubling | Merged over the default. `{ maxAttempts: 1 }` turns it off. |
+| `rateLimit` | 4 a second, 8 at once | See below |
+| `tokenStore` | in memory | See below |
+| `plugins` | none | [api-core plugins](https://github.com/Api-Wrappers/api-core/blob/main/docs/guides/plugins.md) |
+| `logger` | `console` | |
+| `fetch`, `transport` | global `fetch` | Also used for Twitch token requests |
+
+`signal`, `timeoutMs`, `deadlineMs`, `cache` and `tags` can also be set on a single call.
+
+## Rate limiting
+
+IGDB allows 4 requests a second and 8 open at once for each application. Clients with the same `clientId` share one limiter, so creating several does not break the limit.
+
+Options in `rateLimit` are merged over those defaults and give the client a limiter of its own. Use them to leave room for another process using the same credentials:
+
+```ts
+import { IGDBClient } from "@api-wrappers/igdb-wrapper";
+
+const client = new IGDBClient({
+  clientId: "...",
+  clientSecret: "...",
+  rateLimit: { maxRequestsPerInterval: 2 },
+});
+```
+
+`rateLimit: false` turns it off.
+
+## Caching
+
+Queries are POST requests, so tell the cache plugin to include them:
+
+```ts
+import { createCachePlugin, IGDBClient } from "@api-wrappers/igdb-wrapper";
+
+const client = new IGDBClient({
+  clientId: "...",
+  clientSecret: "...",
+  plugins: [createCachePlugin({ methods: ["GET", "POST"], ttlMs: 60_000 })],
+});
+
+await client.games.query().execute({ cache: { reload: true } });
+```
+
+Two identical queries at the same time then share one request. Webhook calls are never cached.
+
+## Sharing the token
+
+A token lasts about two months and is kept in memory. Serverless functions can share one through a store instead of requesting it on every cold start:
+
+```ts
+import { IGDBClient, type IGDBToken } from "@api-wrappers/igdb-wrapper";
+
+declare const redis: {
+  get(key: string): Promise<IGDBToken | null>;
+  set(key: string, value: IGDBToken): Promise<void>;
+};
+
+const client = new IGDBClient({
+  clientId: "...",
+  clientSecret: "...",
+  tokenStore: {
+    get: () => redis.get("igdb-token"),
+    set: (token) => redis.set("igdb-token", token),
+  },
+});
+```
+
+An expired or rejected token is ignored and replaced. The token is a credential, so keep the store private. An error thrown by the store fails the request.
+
+## Testing your app
+
+Pass a `transport` to answer without the network. It also receives the token request:
+
+```ts
+import { IGDBClient } from "@api-wrappers/igdb-wrapper";
+
+const client = new IGDBClient({
+  clientId: "test",
+  clientSecret: "test",
+  rateLimit: false,
+  transport: {
+    execute: async (request) =>
+      request.url.includes("oauth2")
+        ? Response.json({ access_token: "test", expires_in: 3600 })
+        : Response.json([{ id: 1, name: "Halo" }]),
+  },
 });
 ```

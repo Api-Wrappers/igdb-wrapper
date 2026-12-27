@@ -1,0 +1,70 @@
+name: Schema Drift
+
+on:
+  schedule:
+    # Every Monday at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    name: Refresh models
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The PR action manages its own authentication for git operations.
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Generate models from IGDB's published schema
+        run: bun run models:update
+
+      - name: Open pull request when the models change
+        uses: peter-evans/create-pull-request@v8
+        with:
+          commit-message: "chore: refresh IGDB models"
+          title: "chore: refresh IGDB models"
+          body: |
+            IGDB's published schema changed since the last run.
+
+            Review the generated diff and add a changeset. New record types may
+            need an entry in `src/endpoints/registry.ts` and `modelMap.ts`.
+          branch: chore/schema-drift
+          delete-branch: true
+
+  live:
+    name: Test against the live API
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Skipped while the repository has no credentials.
+      - name: Run live tests
+        run: bun run test:live
+        env:
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}

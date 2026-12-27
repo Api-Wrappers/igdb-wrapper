@@ -1,97 +1,125 @@
-import type {
-	ConditionBuilder,
-	SelectProxy,
-	WhereProxy,
-} from "../types/query.types";
+import { isPlainObject, ValidationError } from "@api-wrappers/api-core";
+import type { SelectProxy, WhereProxy } from "../types/query.types";
 import { buildConditionBuilder } from "./operators";
 
-export const FIELD_PATH = Symbol("fieldPath");
+/** The IGDB fields a selected value needs, and how to read it from a record. */
+export interface Selection {
+	fields: Array<string>;
+	read: (record: unknown) => unknown;
+}
 
-const WILDCARD_KEY = "$all";
+const PATH = Symbol("path");
+const SELECTION = Symbol("selection");
 
-type AnyProxy = Record<string | symbol, unknown>;
+/** Follows a path, reading from every item when it passes through a list. */
+function readPath(record: unknown, path: ReadonlyArray<string>): unknown {
+	return path.reduce<unknown>(
+		(value, key) =>
+			Array.isArray(value)
+				? value.flatMap((item) => readKey(item, key) ?? [])
+				: readKey(value, key),
+		record,
+	);
+}
 
-// ---------------------------------------------------------------------------
-// Select proxy
-// ---------------------------------------------------------------------------
+function readKey(value: unknown, key: string): unknown {
+	return isPlainObject(value) ? value[key] : undefined;
+}
 
-function createSelectProxyNode(path: string[]): AnyProxy {
-	return new Proxy({} as AnyProxy, {
-		get(_, key: string | symbol) {
-			if (key === FIELD_PATH) return path;
-			if (typeof key === "symbol") return undefined;
+/** A relation is typed as its id, but arrives expanded if the shape also reads inside it. */
+function toIds(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(toIds);
+	return isPlainObject(value) ? value.id : value;
+}
 
-			// .$all → append wildcard to current path: e.g. similar_games.*
-			if (key === WILDCARD_KEY) {
-				return createSelectProxyNode([...path, "*"]);
+function createSelectNode<T extends object>(path: ReadonlyArray<string>): T {
+	return new Proxy({} as T, {
+		get(_, key) {
+			if (key === PATH) return path;
+			if (key === SELECTION) {
+				return {
+					fields: [path.join(".")],
+					read: (record) => toIds(readPath(record, path)),
+				} satisfies Selection;
 			}
-
-			return createSelectProxyNode([...path, key]);
+			if (typeof key === "symbol") return undefined;
+			if (key === "$all") {
+				return {
+					[SELECTION]: {
+						fields: [[...path, "*"].join(".")],
+						read: (record) => readPath(record, path),
+					} satisfies Selection,
+				};
+			}
+			if (key === "select") {
+				return (selector: (relation: unknown) => unknown) => {
+					const { fields, read } = compileSelection(
+						selector(createSelectNode([])),
+					);
+					return {
+						[SELECTION]: {
+							fields: fields.map((field) => [...path, field].join(".")),
+							read: (record) => {
+								const related = readPath(record, path);
+								if (Array.isArray(related)) return related.map(read);
+								return related === undefined ? undefined : read(related);
+							},
+						} satisfies Selection,
+					};
+				};
+			}
+			return createSelectNode([...path, key]);
 		},
 	});
 }
 
 export function createSelectProxy<T>(): SelectProxy<T> {
-	return createSelectProxyNode([]) as SelectProxy<T>;
+	return createSelectNode<SelectProxy<T>>([]);
 }
 
-export function extractFieldPaths(shape: Record<string, unknown>): string[] {
-	const paths: string[] = [];
-
-	for (const value of Object.values(shape)) {
-		if (value === null || typeof value !== "object") {
-			throw new Error(
-				`select() received a primitive. Use g.fieldName, g.relation.$all, or nest objects.`,
-			);
-		}
-
-		const p = (value as AnyProxy)[FIELD_PATH];
-
-		if (Array.isArray(p)) {
-			// It's a tracked proxy leaf — use its path directly.
-			paths.push((p as string[]).join("."));
-		} else {
-			// It's a plain nested object — recurse to collect inner paths.
-			paths.push(...extractFieldPaths(value as Record<string, unknown>));
-		}
+export function compileSelection(shape: unknown): Selection {
+	const selection = (shape as { [SELECTION]?: Selection } | undefined)?.[
+		SELECTION
+	];
+	if (selection) return selection;
+	if (!isPlainObject(shape)) {
+		throw new ValidationError(
+			"select() must return fields of its argument, or an object of them",
+		);
 	}
 
-	return paths;
+	const entries = Object.entries(shape).map(
+		([key, value]) => [key, compileSelection(value)] as const,
+	);
+	return {
+		fields: entries.flatMap(([, { fields }]) => fields),
+		read: (record) =>
+			Object.fromEntries(entries.map(([key, { read }]) => [key, read(record)])),
+	};
 }
 
-// ---------------------------------------------------------------------------
-// Where proxy
-// ---------------------------------------------------------------------------
+export function extractSortPath(field: unknown): string {
+	const path = (field as { [PATH]?: ReadonlyArray<string> } | undefined)?.[
+		PATH
+	];
+	if (!path?.length) {
+		throw new ValidationError("sort() must return a field of its argument");
+	}
+	return path.join(".");
+}
 
-type WhereNode<T> = WhereProxy<T> & ConditionBuilder<T>;
-
-function createWhereProxyNode<T>(path: string[]): WhereNode<T> {
-	const fieldStr = path.join(".");
-	const builder = buildConditionBuilder<T>(fieldStr);
-
-	return new Proxy(builder as WhereNode<T>, {
-		get(target, key: string | symbol) {
+function createWhereNode<T extends object>(path: ReadonlyArray<string>): T {
+	return new Proxy(buildConditionBuilder(path.join(".")) as unknown as T, {
+		get(target, key) {
 			if (typeof key === "symbol") return undefined;
-			if (key in target) return (target as Record<string, unknown>)[key];
-			return createWhereProxyNode<unknown>([...path, key]);
+			if (path.length > 0 && Object.hasOwn(target, key)) {
+				return target[key as keyof T];
+			}
+			return createWhereNode([...path, key]);
 		},
 	});
 }
 
 export function createWhereProxy<T>(): WhereProxy<T> {
-	return createWhereProxyNode<T>([]) as WhereProxy<T>;
-}
-
-// ---------------------------------------------------------------------------
-// Sort proxy
-// ---------------------------------------------------------------------------
-
-export function createSortProxy<T>(): SelectProxy<T> {
-	return createSelectProxyNode([]) as SelectProxy<T>;
-}
-
-export function extractSortPath(proxy: unknown): string {
-	const p = (proxy as AnyProxy)[FIELD_PATH];
-	if (!Array.isArray(p)) throw new Error(`sort() received a non-proxy value.`);
-	return (p as string[]).join(".");
+	return createWhereNode<WhereProxy<T>>([]);
 }

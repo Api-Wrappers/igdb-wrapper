@@ -1,269 +1,87 @@
 # API Reference
 
-Complete signatures for all public APIs.
-
----
+Every method that sends a request takes `IGDBRequestOptions` last: `signal`, `timeoutMs`, `deadlineMs`, `cache` and `tags`.
 
 ## IGDBClient
 
-```ts
-class IGDBClient {
-  readonly games: IGDBEndpoint<Game>;
-  readonly genres: IGDBEndpoint<Genre>;
-  readonly platforms: IGDBEndpoint<Platform>;
-  readonly companies: IGDBEndpoint<Company>;
-  // ...plus every endpoint listed in docs/endpoints.md
+| Member | Returns |
+|---|---|
+| `games`, `platforms`, ... | An `IGDBEndpoint` for [each endpoint](./endpoints.md) |
+| `endpoint(path)` | `IGDBEndpoint` |
+| `request(path, query, options?)` | `Promise<Array<T>>` |
+| `count(path, query?, options?)` | `Promise<number>` |
+| `meta(path, options?)` | `Promise<Array<MetaField>>` |
+| `requestProtobuf(path, query, options?)` | `Promise<ArrayBuffer>` |
+| `multiQueryBuilder()` | `MultiQueryBuilder` |
+| `multiQuery(builder, options?)` | An object of results by query name |
+| `multiQuery(body, options?)` | `Promise<Array<MultiQueryResult>>` |
+| `createWebhook(path, { url, secret, method }, options?)` | `Promise<Webhook>` |
+| `listWebhooks(options?)` | `Promise<Array<Webhook>>` |
+| `getWebhook(id, options?)`, `deleteWebhook(id, options?)` | `Promise<Webhook>` |
+| `testWebhook(path, webhookId, entityId, options?)` | `Promise<unknown>` |
+| `dispose()` | `Promise<void>` |
 
-  constructor(config: IGDBClientConfig);
-  endpoint<TModel extends IGDBEntity = IGDBAnyEntity>(path: string): IGDBEndpoint<TModel>;
-  request<T = IGDBAnyEntity>(endpoint: string, query: string): Promise<T[]>;
-  count(endpoint: string, query?: string): Promise<number>;
-  meta(endpoint: string): Promise<MetaField[]>;
-  requestProtobuf(endpoint: string, query: string): Promise<ArrayBuffer>;
-  multiQuery<T = IGDBAnyEntity>(query: string | MultiQueryBuilder): Promise<Array<MultiQueryResult<T>>>;
-  multiQueryBuilder(): MultiQueryBuilder;
-  createWebhook(endpoint: string, options: CreateWebhookOptions): Promise<Webhook>;
-  listWebhooks(): Promise<Webhook[]>;
-  getWebhook(id: number | string): Promise<Webhook>;
-  deleteWebhook(id: number | string): Promise<Webhook>;
-  testWebhook(endpoint: string, webhookId: number | string, entityId: number | string): Promise<unknown>;
-  dispose(): Promise<void>;
-}
+Settings are in [Configuration](./configuration.md).
 
-interface IGDBClientConfig {
-  clientId: string;
-  clientSecret: string;
-  retry?: Partial<RetryConfig>;
-  rateLimit?: RateLimitPluginOptions;
-  timeoutMs?: number;
-  fetch?: typeof globalThis.fetch;
-  transport?: Transport;
-  plugins?: ApiPlugin[];
-  logger?: LoggerInterface;
-}
-```
+## IGDBEndpoint
 
----
+| Member | Returns |
+|---|---|
+| `path` | `string` |
+| `query()`, `findMany()`, `search(term)` | `QueryBuilder` |
+| `findById(id, { fields, ...options }?)` | The record |
+| `findBySlug(slug, { fields, ...options }?)` | The record |
+| `findByIds(ids, { fields, ...options }?)` | The records, in the order of `ids` |
+| `request(query, options?)` | `Promise<Array<T>>` |
+| `count(query?, options?)` | `Promise<number>` |
+| `meta(options?)` | `Promise<Array<MetaField>>` |
+| `requestProtobuf(query, options?)` | `Promise<ArrayBuffer>` |
 
-## QueryBuilder\<TModel, TShape\>
+## QueryBuilder
 
-The `QueryBuilder` is generic over two type parameters:
-- `TModel` - the source model (e.g. `Game`)
-- `TShape` - the output shape after `.select()` (defaults to `TModel`)
+`QueryBuilder<TModel, TShape>` reads records of `TModel` and returns them as `TShape`. See [Querying](./querying.md).
 
-All methods return a new `QueryBuilder` instance. The original is never mutated.
-
-```ts
-class QueryBuilder<TModel, TShape = TModel> {
-
-  // Field selection
-  select<TNewShape extends Record<string, unknown>>(
-    selector: (proxy: SelectProxy<TModel>) => TNewShape
-  ): QueryBuilder<TModel, TNewShape>;
-  fields(...fields: string[]): QueryBuilder<TModel, TShape>;
-  exclude(...fields: string[]): QueryBuilder<TModel, TShape>;
-
-  // Filtering
-  where(
-    builder: (
-      proxy: WhereProxy<TModel>,
-      helpers: WhereHelpers
-    ) => Condition | Condition[]
-  ): QueryBuilder<TModel, TShape>;
-  whereRaw(condition: string): QueryBuilder<TModel, TShape>;
-
-  // Sorting
-  sort(
-    selector: (proxy: SelectProxy<TModel>) => unknown,
-    direction?: "asc" | "desc"   // default: "asc"
-  ): QueryBuilder<TModel, TShape>;
-
-  // Pagination
-  limit(n: number): QueryBuilder<TModel, TShape>;    // 1 to 500
-  offset(n: number): QueryBuilder<TModel, TShape>;   // >= 0
-
-  // Full-text search
-  search(term: string): QueryBuilder<TModel, TShape>;
-  apicalypse(clause: string): QueryBuilder<TModel, TShape>;
-
-  // Execution
-  execute(): Promise<TShape[]>;
-  first(): Promise<TShape | null>;
-  firstOrThrow(endpoint?: string): Promise<TShape>;
-  count(): Promise<number>;
-  paginate(pageSize?: number): AsyncGenerator<TShape[], void, unknown>;
-
-  // Debug
-  raw(): string;
-  inspect(): QueryDebugInfo;
-  toJSON(): QueryDebugInfo;
-  debug(): this;
-  explain(): this;
-}
-```
-
-```ts
-interface QueryDebugInfo {
-  ast: QueryAST;
-  query: string;
-}
-```
-
----
+| Member | |
+|---|---|
+| `fields(...paths)` | IGDB field paths |
+| `select((record) => shape)` | Your own shape |
+| `exclude(...paths)` | Fields to leave out of `*` |
+| `where((record, { or, and, raw }) => conditions)` | One condition or a list |
+| `whereRaw(condition)` | An APICalypse condition |
+| `sort((record) => field, "asc" \| "desc")` | Ascending by default |
+| `limit(n)`, `offset(n)`, `search(term)` | |
+| `apicalypse(clause)` | Appends a raw clause |
+| `execute(options?)` | `Promise<Array<TShape>>` |
+| `first(options?)` | `Promise<TShape \| null>` |
+| `firstOrThrow(options?)` | `Promise<TShape>` |
+| `exists(options?)` | `Promise<boolean>` |
+| `count(options?)` | `Promise<number>` |
+| `paginate({ pageSize, ...options }?)` | A `Paginator`: iterate it, or call `.pages()` or `.all()` |
+| `raw()`, `inspect()` | The compiled query |
+| `explain()`, `debug()` | Log the query and return the builder |
 
 ## MultiQueryBuilder
 
-```ts
-class MultiQueryBuilder {
-  query<TModel extends IGDBEntity>(
-    endpoint: IGDBEndpoint<TModel>,
-    name: string,
-    build: (query: QueryBuilder<TModel>) => QueryBuilder<TModel, unknown>
-  ): MultiQueryBuilder;
-  query<TModel extends IGDBEntity = IGDBEntity>(
-    endpoint: string,
-    name: string,
-    build: (query: QueryBuilder<TModel>) => QueryBuilder<TModel, unknown>
-  ): MultiQueryBuilder;
-  count<TModel extends IGDBEntity>(
-    endpoint: IGDBEndpoint<TModel>,
-    name: string,
-    build?: (query: QueryBuilder<TModel>) => QueryBuilder<TModel, unknown>
-  ): MultiQueryBuilder;
-  count<TModel extends IGDBEntity = IGDBEntity>(
-    endpoint: string,
-    name: string,
-    build?: (query: QueryBuilder<TModel>) => QueryBuilder<TModel, unknown>
-  ): MultiQueryBuilder;
-  raw(): string;
-  inspect(): MultiQueryDebugInfo;
-  toJSON(): MultiQueryDebugInfo;
-}
+| Member | |
+|---|---|
+| `query(endpoint, name, build)` | Adds a query. `endpoint` is a client property or a path. |
+| `count(endpoint, name, build?)` | Adds a count |
+| `raw()`, `inspect()` | The compiled body |
 
-interface MultiQueryDebugInfo {
-  blocks: MultiQueryBlock[];
-  query: string;
-}
-```
+## Helpers
 
----
+| Function | |
+|---|---|
+| `buildImageUrl(image, { size, retina, extension }?)` | An image URL from an id or a record |
+| `getFirstRelease(game)` | A game's first release, with its real precision |
+| `readReleaseDate(releaseDate)` | The same for one `release_dates` record |
+| `getWebsiteUrl(websites, type?)` | A game's official site, or another type of link |
+| `getExternalGameId(externalGames, source)` | A game's id in another store |
+| `verifyWebhookSecret(headers, secret)` | Whether a webhook call came from IGDB |
+| `createTagNumber(type, id)` | A number for the `tags` field |
 
-## WhereHelpers
+`IGDB_IMAGE_SIZES`, `IGDB_WEBSITE_TYPES`, `IGDB_EXTERNAL_GAME_SOURCES` and `IGDB_TAG_TYPE_IDS` hold the known values.
 
-Passed as the second argument to `.where()` callbacks.
+## Types
 
-```ts
-interface WhereHelpers {
-  or(...conditions: Condition[]): Condition;
-  and(...conditions: Condition[]): Condition;
-  raw(expression: string): Condition;
-}
-```
-
----
-
-## ConditionBuilder\<T\>
-
-Returned by accessing a leaf field on the `WhereProxy`.
-
-```ts
-interface ConditionBuilder<T> {
-  eq(value: T): Condition;
-  not(value: T): Condition;
-  gt(value: T): Condition;
-  gte(value: T): Condition;
-  lt(value: T): Condition;
-  lte(value: T): Condition;
-  in(values: T[]): Condition;
-  notIn(values: T[]): Condition;
-  contains(value: T): Condition;
-  containsAll(values: T[]): Condition;
-  excludesAll(values: T[]): Condition;
-  exact(values: T[]): Condition;
-  isNull(): Condition;
-  notNull(): Condition;
-  startsWith(value: string, options?: TextMatchOptions): Condition;
-  endsWith(value: string, options?: TextMatchOptions): Condition;
-  containsText(value: string, options?: TextMatchOptions): Condition;
-}
-```
-
----
-
-## Endpoint class
-
-All client endpoint properties use the same class.
-
-```ts
-class IGDBEndpoint<TModel extends IGDBEntity = IGDBEntity> {
-  readonly path: string;
-  query(): QueryBuilder<TModel>;
-  findMany(): QueryBuilder<TModel>;
-  findById(id: number): Promise<TModel>;
-  search(term: string): QueryBuilder<TModel>;
-  request<TShape = TModel>(query: string): Promise<TShape[]>;
-  count(query?: string): Promise<number>;
-  meta(): Promise<MetaField[]>;
-  requestProtobuf(query: string): Promise<ArrayBuffer>;
-  firstOrThrow(query: string): Promise<TModel>;
-}
-```
-
-## Reference Helpers
-
-```ts
-const coverUrl = buildImageUrl("image_id", {
-  size: "cover_big",
-  retina: true,
-  extension: "webp",
-});
-
-const tag = createTagNumber("genre", 5);
-```
-
----
-
-## Errors
-
-```ts
-class IGDBError extends Error {}
-class IGDBAuthError extends IGDBError {}
-class IGDBNotFoundError extends IGDBError {
-  readonly endpoint: string;
-}
-class IGDBRateLimitError extends IGDBError {
-  readonly retryAfterMs: number | undefined;
-}
-class IGDBValidationError extends IGDBError {}
-```
-
----
-
-## Configuration types
-
-```ts
-interface RetryConfig {
-  maxAttempts: number;
-  delayMs?: number;
-  jitter?: boolean;
-  retriableStatusCodes?: number[];
-}
-
-interface RateLimitPluginOptions {
-  maxConcurrent?: number;
-  minTimeMs?: number;
-  maxRequestsPerInterval?: number;
-  intervalMs?: number;
-}
-```
-
----
-
-## Models
-
-All endpoint model types are exported from the package root, including `Game`,
-`Artwork`, `AgeRating`, `CompanyWebsite`, `PopularityPrimitive`, `Webhook`, and
-the shared base types `IGDBEntity`, `NamedEntity`, and `ImageEntity`.
-
-Model fields are optional except for core identifiers and a few established
-fields, because IGDB only returns fields requested by the APICalypse body.
+Every IGDB record type is exported, such as `Game`, `Company` and `ReleaseDate`. These describe records with every relation expanded. `AllFields<Game>` is a record fetched with `*`, where relations are ids, and `SelectedFields<Game, ["name", "cover.image_id"]>` is what those paths return.

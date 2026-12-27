@@ -33,11 +33,21 @@ export const IGDB_ENDPOINT_METADATA = [
 		"ageRatingContentDescriptionTypes",
 		"age_rating_content_description_types",
 	),
-	endpoint("ageRatingContentDescriptionsV2", "age_rating_content_descriptions_v2"),
+	endpoint(
+		"ageRatingContentDescriptionsV2",
+		"age_rating_content_descriptions_v2",
+	),
 	endpoint("ageRatingOrganizations", "age_rating_organizations"),
 	endpoint("alternativeNames", "alternative_names"),
 	endpoint("artworks", "artworks"),
 	endpoint("artworkTypes", "artwork_types"),
+	endpoint("awardCategories", "award_categories"),
+	endpoint("awardCategoryIcons", "award_category_icons"),
+	endpoint("awardCategoryTypes", "award_category_types"),
+	endpoint("awardCategoryTypeIcons", "award_category_type_icons"),
+	endpoint("awardCeremonies", "award_ceremonies"),
+	endpoint("awardEntries", "award_entries"),
+	endpoint("awardSeries", "award_series"),
 	endpoint("characters", "characters", { searchable: true }),
 	endpoint("characterGenders", "character_genders"),
 	endpoint("characterMugShots", "character_mug_shots"),
@@ -61,6 +71,7 @@ export const IGDB_ENDPOINT_METADATA = [
 	endpoint("events", "events"),
 	endpoint("eventLogos", "event_logos"),
 	endpoint("eventNetworks", "event_networks"),
+	endpoint("executables", "executables"),
 	endpoint("externalGames", "external_games"),
 	endpoint("externalGameSources", "external_game_sources"),
 	endpoint("franchises", "franchises"),
@@ -84,6 +95,7 @@ export const IGDB_ENDPOINT_METADATA = [
 	endpoint("languages", "languages"),
 	endpoint("languageSupports", "language_supports"),
 	endpoint("languageSupportTypes", "language_support_types"),
+	endpoint("logos", "logos"),
 	endpoint("multiplayerModes", "multiplayer_modes"),
 	endpoint("networkTypes", "network_types"),
 	endpoint("platforms", "platforms", { searchable: true }),
@@ -116,11 +128,13 @@ type SearchableEndpointMetadataEntry = Extract<
 	{ searchable: true }
 >;
 
-export const IGDB_ENDPOINTS = Object.fromEntries(
-	IGDB_ENDPOINT_METADATA.map(({ key, path }) => [key, path]),
-) as {
+export type IGDBEndpointPathMap = {
 	readonly [TEndpoint in EndpointMetadataEntry as TEndpoint["key"]]: TEndpoint["path"];
 };
+
+export const IGDB_ENDPOINTS = Object.fromEntries(
+	IGDB_ENDPOINT_METADATA.map(({ key, path }) => [key, path]),
+) as IGDBEndpointPathMap;
 
 export type IGDBEndpointKey = keyof typeof IGDB_ENDPOINTS;
 export type IGDBEndpointPath = (typeof IGDB_ENDPOINTS)[IGDBEndpointKey];
@@ -129,4 +143,4 @@ export type IGDBSearchableEndpointPath =
 
 export const IGDB_SEARCHABLE_ENDPOINTS = IGDB_ENDPOINT_METADATA.filter(
 	(endpoint) => endpoint.searchable === true,
-).map((endpoint) => endpoint.path) as readonly IGDBSearchableEndpointPath[];
+).map((endpoint) => endpoint.path) as ReadonlyArray<IGDBSearchableEndpointPath>;

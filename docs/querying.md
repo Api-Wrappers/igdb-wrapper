@@ -1,370 +1,243 @@
 # Querying
 
-Every endpoint exposes a `.query()` method that returns a `QueryBuilder`. The builder compiles to an IGDB APICalypse request body.
-
-The builder is **immutable**: each method returns a new instance, so you can safely branch queries.
+Every endpoint has a `.query()` that returns a `QueryBuilder`. Each method returns a new builder, so a base query can be reused:
 
 ```ts
-const base = client.games.query().where((g) => g.rating.gte(80));
+const base = client.games.query().where((game) => game.rating.gte(80));
 
-const recent = base.sort((g) => g.first_release_date, "desc").limit(10);
-const popular = base.sort((g) => g.rating_count, "desc").limit(10);
-// `base` is unchanged
+const recent = base.sort((game) => game.first_release_date, "desc").limit(10);
+const popular = base.sort((game) => game.rating_count, "desc").limit(10);
 ```
-
----
-
-## select()
-
-Specify which fields to fetch. The proxy argument is fully typed, so your editor can autocomplete model fields and nested relations.
-
-```ts
-const games = await client.games
-  .query()
-  .select((g) => ({
-    name: g.name,
-    rating: g.rating,
-    cover: {
-      imageId: g.cover.image_id,
-    },
-  }))
-  .execute();
-
-// games[0].cover.imageId is fully typed, no `any`
-```
-
-The object keys become the TypeScript result shape. The proxy values become IGDB field paths. That means you can rename fields for app code while still requesting the correct IGDB field:
-
-```ts
-const games = await client.games
-  .query()
-  .select((g) => ({
-    title: g.name,
-    releaseDate: g.first_release_date,
-  }))
-  .limit(5)
-  .execute();
-
-// games[0].title
-// games[0].releaseDate
-```
-
-**Fetching all fields on a relation** with `.$all`:
-
-```ts
-.select((g) => ({
-  name: g.name,
-  genres: g.genres.$all,       // fetches genres.*
-  platforms: g.platforms.$all, // fetches platforms.*
-}))
-```
-
-If `.select()` is omitted, the query defaults to `fields *` (all top-level fields).
-
----
-
-## fields() and exclude()
-
-Use raw field paths when IGDB adds a field before the wrapper model is updated,
-or when you want to write APICalypse paths directly.
-
-```ts
-const games = await client.games
-  .query()
-  .fields("name", "platforms.name", "cover.image_id")
-  .exclude("screenshots")
-  .limit(10)
-  .execute();
-```
-
-`exclude()` compiles to IGDB's `exclude` clause and is commonly paired with
-`fields *`.
-
----
-
-## Choosing between select(), fields(), and request()
-
-Use the highest-level API that still lets you express the query clearly.
 
 | Use this | When |
 |---|---|
-| `.select()` | You want typed output and editor autocomplete |
-| `.fields()` | You know the IGDB field path or the model is missing a new field |
-| `.whereRaw()` | Only the filter expression needs raw APICalypse |
-| `.apicalypse()` | You need to append a raw APICalypse clause |
-| `.request()` | You already have a complete APICalypse body |
+| `.select()` | You want your own shape, with renamed or nested fields |
+| `.fields()` | You want IGDB's shape |
+| `.whereRaw()` | One filter is easier to write in APICalypse |
+| `.apicalypse()` | You need a clause the builder does not have |
+| `endpoint.request()` | You already have a whole APICalypse body |
+
+## fields()
+
+Give IGDB field paths and get records in IGDB's shape. The result type follows the paths, and a misspelled path does not compile.
 
 ```ts
-await client.games.request(`
-fields name,cover.image_id;
-where rating > 90;
-sort rating desc;
-limit 10;
-`);
+const games = await client.games
+  .query()
+  .fields("name", "cover.image_id", "genres.name", "parent_game")
+  .limit(10)
+  .execute();
+
+for (const game of games) {
+  game.name; // string
+  game.cover?.image_id; // string | undefined
+  game.genres?.map((genre) => genre.name); // string[] | undefined
+  game.parent_game; // number | undefined: a relation is an id until expanded
+}
 ```
 
----
+IGDB always adds `id`, and leaves out fields it has no value for. Without `fields()` or `select()` you get every field, with relations as ids. `"cover.*"` expands every field of a relation, and `exclude()` drops fields from `*`.
+
+Keep shared field lists exact with `as const`:
+
+```ts
+const CARD_FIELDS = ["name", "slug", "cover.image_id"] as const;
+
+const cards = await client.games.query().fields(...CARD_FIELDS).execute();
+```
+
+A plain `string[]` also works, but gives the whole model as its type.
+
+## select()
+
+Write the shape you want. Records come back in exactly that shape.
+
+```ts
+const games = await client.games
+  .query()
+  .select((game) => ({
+    id: game.id,
+    title: game.name,
+    art: game.cover.image_id,
+    genres: game.genres.name,
+    dates: { first: game.first_release_date },
+  }))
+  .execute();
+// { id: number; title: string; art?: string; genres?: string[]; dates: { first?: number } }[]
+```
+
+- `game.genres.name` reads through a list, so it is a list of names.
+- `game.cover` is the cover's id. `game.cover.$all` is the whole cover.
+- `.select()` on a relation picks a shape from it, or from each record in a list:
+
+```ts
+const query = client.games.query().select((game) => ({
+  title: game.name,
+  videos: game.videos.select((video) => ({
+    label: video.name,
+    youtubeId: video.video_id,
+  })),
+}));
+```
 
 ## where()
 
-Filter results using typed condition builders. The callback receives a proxy of your model and an optional helpers object.
-
-### Basic conditions
-
 ```ts
-.where((g) => g.slug.eq("elden-ring"))
-.where((g) => g.rating.gte(85))
-.where((g) => g.first_release_date.gt(1672531200)) // Unix timestamp
-```
-
-### Available operators
-
-| Method | IGDB equivalent |
-|---|---|
-| `.eq(value)` | `field = value` |
-| `.not(value)` | `field != value` |
-| `.gt(value)` | `field > value` |
-| `.gte(value)` | `field >= value` |
-| `.lt(value)` | `field < value` |
-| `.lte(value)` | `field <= value` |
-| `.in(values[])` | `field = (v1, v2, ...)` |
-| `.notIn(values[])` | `field != (v1, v2, ...)` |
-| `.contains(value)` | `field = [value]` |
-| `.containsAll(values[])` | `field = [v1, v2, ...]` |
-| `.excludesAll(values[])` | `field != [v1, v2, ...]` |
-| `.exact(values[])` | `field = {v1, v2, ...}` |
-| `.isNull()` | `field = null` |
-| `.notNull()` | `field != null` |
-| `.startsWith(value)` | `field = "value"*` |
-| `.endsWith(value)` | `field = *"value"` |
-| `.containsText(value)` | `field = *"value"*` |
-
-Pass `{ caseSensitive: false }` to text matching methods to compile IGDB's
-case-insensitive `~` operator.
-
-### Multiple conditions (AND)
-
-Calling `.where()` multiple times chains conditions with `AND`:
-
-```ts
-.where((g) => g.rating.gte(80))
-.where((g) => g.rating_count.gte(100))
-// where rating >= 80 & rating_count >= 100
-```
-
-You can also return an array from a single `.where()`:
-
-```ts
-.where((g) => [g.rating.gte(80), g.rating_count.gte(100)])
-```
-
-### OR conditions
-
-Use the `or` helper from the second argument. No imports needed:
-
-```ts
-.where((g, { or }) => or(g.rating.gte(90), g.aggregated_rating.gte(90)))
-```
-
-The helper wraps the expression in parentheses, so it composes cleanly with other `.where()` calls:
-
-```ts
-.where((g) => g.rating_count.gte(100))
-.where((g, { or }) => or(g.rating.gte(90), g.aggregated_rating.gte(90)))
-// where rating_count >= 100 & (rating >= 90 | aggregated_rating >= 90)
-```
-
-### AND grouping
-
-Use `and` to group sub-expressions:
-
-```ts
-.where((g, { or, and }) =>
-  or(
-    and(g.rating.gte(90), g.rating_count.gte(500)),
-    g.aggregated_rating.gte(95),
-  )
-)
-```
-
-### Raw conditions
-
-For IGDB expressions that are easier to write directly, use `whereRaw()` or
-the `raw` helper:
-
-```ts
-client.games
+const query = client.games
   .query()
-  .whereRaw("platforms = {48,6}")
-  .where((g, { raw }) => raw("themes != (42)"));
+  .where((game) => game.first_release_date.gte(new Date("2024-01-01")))
+  .where((game) => [
+    game.platforms.in([6, 48]),
+    game.genres.slug.eq("shooter"),
+    game.involved_companies.developer.eq(true),
+  ]);
 ```
 
-### Nested fields
+Conditions are joined with AND. A `Date` is sent as Unix seconds.
+
+| Method | APICalypse |
+|---|---|
+| `.eq(value)`, `.not(value)` | `= value`, `!= value` |
+| `.gt()`, `.gte()`, `.lt()`, `.lte()` | `>`, `>=`, `<`, `<=` |
+| `.in(values)`, `.notIn(values)` | `= (a,b)`, `!= (a,b)` |
+| `.containsAll(values)`, `.excludesAll(values)` | `= [a,b]`, `!= [a,b]` |
+| `.contains(value)` | `= [a]` |
+| `.exact(values)` | `= {a,b}` |
+| `.isNull()`, `.notNull()` | `= null`, `!= null` |
+| `.startsWith()`, `.endsWith()`, `.containsText()` | `= "a"*`, `= *"a"`, `= *"a"*` |
+
+Text methods take `{ caseSensitive: false }`.
+
+An empty list is safe: `.in([])` matches nothing and sends no request, `.notIn([])` matches everything.
+
+### OR, grouping and raw conditions
 
 ```ts
-.where((g) => g.genres.id.eq(12))           // genres.id = 12
-.where((g) => g.cover.width.gte(1080))      // cover.width >= 1080
-.where((g) => g.involved_companies.developer.eq(true))
+const query = client.games
+  .query()
+  .where((game, { or, and, raw }) =>
+    or(
+      and(game.rating.gte(90), game.rating_count.gte(500)),
+      game.aggregated_rating.gte(95),
+      raw("themes = {42}"),
+    ),
+  )
+  .whereRaw("platforms = 6 | platforms = 48");
 ```
 
----
+Raw conditions get brackets, so they combine safely. They are not escaped: never build one from user input.
 
-## sort()
+## sort(), limit() and offset()
 
 ```ts
-.sort((g) => g.rating, "desc")              // sort rating desc
-.sort((g) => g.first_release_date, "asc")  // sort first_release_date asc
+const query = client.games
+  .query()
+  .sort((game) => game.rating, "desc")
+  .limit(20) // 1 to 500; IGDB gives 10 when unset
+  .offset(40);
 ```
-
-The default direction is `"asc"`.
-
----
-
-## limit() and offset()
-
-```ts
-.limit(20)    // 1 to 500, throws IGDBValidationError outside this range
-.offset(40)   // >= 0
-```
-
----
 
 ## search()
-
-Full-text search via IGDB's search endpoint. Can be combined with `.where()` to filter results further.
 
 ```ts
 const results = await client.games
   .search("zelda")
-  .where((g) => g.rating.gte(70))
-  .limit(10)
+  .where((game) => game.version_parent.isNull())
   .execute();
 ```
 
-`client.games.search("zelda")` starts from the games endpoint and applies `search "zelda"; limit 50;`. Use `.query().search("zelda")` when you do not want that default limit.
+Results come by relevance, and IGDB rejects a search that also has a `sort()`. `endpoint.search()` and `endpoint.findMany()` return 50 records unless you set a limit. Only some endpoints can be searched: see `IGDB_SEARCHABLE_ENDPOINTS`.
 
----
+## Getting results
 
-## Execution methods
+| Method | Gives |
+|---|---|
+| `.execute()` | The records |
+| `.first()` | The first record, or `null` |
+| `.firstOrThrow()` | The first record, or throws `NotFoundError` |
+| `.exists()` | Whether anything matches |
+| `.count()` | How many records match the `where` and `search` filters |
+| `.paginate()` | Every matching record, fetched as needed |
 
-### execute()
-
-Returns all matching results as an array.
+Endpoints also have shortcuts for known records:
 
 ```ts
-const games: Game[] = await client.games.query().execute();
+const game = await client.games.findById(1942, {
+  fields: ["name", "cover.image_id"],
+});
+const zelda = await client.games.findBySlug("the-legend-of-zelda");
+const library = await client.games.findByIds([1942, 1020, 119133]);
 ```
 
-### first()
+`findById()` and `findBySlug()` throw `NotFoundError`. `findByIds()` takes any number of ids, sends 500 to a request, keeps your order, and leaves out ids IGDB does not know.
 
-Returns the first result or `null`. Internally applies `limit(1)`.
-
-```ts
-const game = await client.games
-  .query()
-  .where((g) => g.slug.eq("elden-ring"))
-  .first(); // Game | null
-```
-
-### firstOrThrow(endpoint?)
-
-Like `first()`, but throws `IGDBNotFoundError` instead of returning `null`.
+## paginate()
 
 ```ts
-const game = await client.games
-  .query()
-  .where((g) => g.slug.eq("elden-ring"))
-  .firstOrThrow("games"); // Game, never null
-```
+const query = client.games.query().fields("name").where((game) => game.rating.gte(90));
 
-### count()
+for await (const game of query.paginate()) {
+  console.log(game.name);
+}
 
-Returns the number of documents matching the current `where`/`search` filters. Useful for building pagination UI.
-
-```ts
-const total = await client.games
-  .query()
-  .where((g) => g.rating.gte(80))
-  .count(); // number
-```
-
-### paginate(pageSize?)
-
-An async generator that yields pages of results until exhausted. Default page size is 50.
-
-```ts
-for await (const page of client.games.query().paginate(20)) {
-  for (const game of page) {
-    console.log(game.name);
-  }
+const firstThree = await query.limit(3).paginate().all();
+for await (const page of query.paginate({ pageSize: 100 }).pages()) {
+  console.log(page.length);
 }
 ```
 
-If you only need one UI page, use `limit()` and `offset()`. Use `paginate()` for background syncs, exports, and import jobs.
+A `limit()` caps the total. Without a sort or search, records are ordered by `id`.
 
----
+## Cancelling and time limits
 
-## Debug helpers
-
-`raw()` and `inspect()` are side-effect free. `debug()` and `explain()` log and
-return `this` so you can keep chaining.
+Every method that sends a request takes options last:
 
 ```ts
-builder.raw()      // returns the compiled query string
-builder.inspect()  // returns { ast, query }
-builder.debug()    // logs the structured inspect() payload
-builder.explain()  // logs the compiled IGDB query string
+const controller = new AbortController();
+
+const games = await client.games
+  .search("zelda")
+  .execute({ signal: controller.signal, timeoutMs: 5_000 });
 ```
 
-Use `.apicalypse("...")` to append a raw APICalypse clause after the generated
-query when IGDB supports syntax that does not need a dedicated builder method.
+`timeoutMs` limits each attempt. `deadlineMs` limits the whole call, with queueing and retries.
 
-Example:
+## Multi-query
 
-```ts
-client.games
-  .query()
-  .where((g) => g.rating.gte(90))
-  .sort((g) => g.rating, "desc")
-  .explain()
-  .execute();
-
-// [igdb-wrapper] Compiled query:
-// fields *;
-// where rating >= 90;
-// sort rating desc;
-```
-
----
-
-## Multi-query builder
-
-`client.multiQueryBuilder()` builds IGDB multi-query bodies from regular
-`QueryBuilder` blocks. Pass endpoint properties, such as `client.games`, when
-you want model inference inside the callback.
+Up to 10 queries in one request, with typed results by name:
 
 ```ts
 const query = client
   .multiQueryBuilder()
-  .query(client.games, "Recent Games", (games) =>
-    games.fields("id", "name").limit(5),
+  .query("games", "topGames", (games) =>
+    games.fields("name").sort((game) => game.rating, "desc").limit(5),
   )
-  .count(client.platforms, "Platform Count");
-
-console.log(query.raw());
+  .count("platforms", "platformCount");
 
 const results = await client.multiQuery(query);
+results.topGames.map((game) => game.name);
+results.platformCount.toFixed();
 ```
 
-Raw strings are still supported for custom endpoints or APICalypse syntax that
-the builder does not cover:
+A raw multi-query body also works, and gives IGDB's own list of `{ name, result, count }`.
+
+## Seeing the query
+
+`raw()` returns the APICalypse body and sends nothing. `explain()` logs it and returns the builder, so it fits into a chain:
 
 ```ts
-await client.multiQuery(`
-query games "Top Games" {
-  fields name,rating;
-  sort rating desc;
-  limit 5;
-};
-`);
+const query = client.games
+  .query()
+  .fields("name")
+  .where((game) => game.rating.gte(90))
+  .limit(5);
+
+console.log(query.raw());
+// fields name;
+// where rating >= 90;
+// limit 5;
+
+const games = await query.explain().execute();
 ```
+
+`inspect()` returns the body with its parts, and `debug()` logs that. Paste the output into [IGDB's API docs](https://api-docs.igdb.com/) examples when IGDB rejects a query.

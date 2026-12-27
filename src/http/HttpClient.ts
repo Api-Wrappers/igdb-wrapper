@@ -1,224 +1,144 @@
 import {
-	ApiError,
+	type ApiPlugin,
+	type BaseHttpClient,
 	createAuthPlugin,
 	createClient,
 	createRateLimitPlugin,
-	RateLimitError,
-} from "@api-wrappers/api-core";
-import type {
-	ApiPlugin,
-	ClientConfig,
-	RateLimitPluginOptions,
-	RetryConfig,
+	isApiError,
+	isPluginError,
+	type RateLimitPluginOptions,
+	type RequestOptions,
+	type RetryConfig,
+	unwrapPluginError,
 } from "@api-wrappers/api-core";
 import type { AuthManager } from "../auth/AuthManager";
-import {
-	IGDBAuthError,
-	IGDBError,
-	IGDBNotFoundError,
-	IGDBRateLimitError,
-	IGDBValidationError,
-} from "../errors";
+import type { IGDBClientConfig, IGDBRequestOptions } from "../client/config";
+import type { QuerySource } from "../query/QueryBuilder";
+import { trimSlashes } from "../utils/trimSlashes";
+import { describeErrorBody } from "./errorBody";
 
 const IGDB_BASE = "https://api.igdb.com/v4";
-
-const DEFAULT_RETRY: RetryConfig = {
-	maxAttempts: 3,
-	delayMs: 300,
-};
 
 const DEFAULT_RATE_LIMIT: RateLimitPluginOptions = {
 	maxConcurrent: 8,
 	intervalMs: 1000,
 	maxRequestsPerInterval: 4,
-	minTimeMs: 250,
 };
 
-export interface HttpClientOptions {
-	clientId: string;
-	auth: AuthManager;
-	retry?: Partial<RetryConfig>;
-	rateLimit?: RateLimitPluginOptions;
-	timeoutMs?: number;
-	fetch?: ClientConfig["fetch"];
-	transport?: ClientConfig["transport"];
-	plugins?: ApiPlugin[];
-	logger?: ClientConfig["logger"];
-}
-
-interface IGDBCountResponse {
-	count: number;
-}
+/** IGDB counts requests per application, however many clients send them. */
+const sharedLimiters = new Map<string, ApiPlugin>();
 
 export class HttpClient {
-	readonly #client: ReturnType<typeof createClient>;
+	readonly #client: BaseHttpClient;
 
-	constructor(options: HttpClientOptions) {
+	constructor(
+		config: Omit<IGDBClientConfig, "clientSecret" | "retry" | "tokenStore"> & {
+			retry: RetryConfig;
+		},
+		auth: AuthManager,
+	) {
+		const { clientId, rateLimit, plugins = [], ...rest } = config;
 		this.#client = createClient({
+			...rest,
 			baseUrl: IGDB_BASE,
-			defaultHeaders: {
-				accept: "application/json",
-				"client-id": options.clientId,
-				"content-type": "text/plain",
-			},
-			fetch: options.fetch,
-			logger: options.logger,
+			defaultHeaders: { accept: "application/json", "client-id": clientId },
 			plugins: [
-				createRateLimitPlugin({
-					...DEFAULT_RATE_LIMIT,
-					...options.rateLimit,
-				}),
+				...createLimiter(clientId, rateLimit),
 				createAuthPlugin({
-					getToken: () => options.auth.getAccessToken(),
+					getToken: () => auth.getAccessToken(),
+					onUnauthorized: (token) => auth.reject(token),
 				}),
-				...(options.plugins ?? []),
+				...plugins,
 			],
-			retry: {
-				...DEFAULT_RETRY,
-				...options.retry,
-			},
-			timeoutMs: options.timeoutMs,
-			transport: options.transport,
 		});
 	}
 
-	async request<T>(endpoint: string, body: string): Promise<T[]> {
-		return this.post<T[]>(endpoint, body);
+	/** Binds an endpoint path for query builders. */
+	source(endpoint: string): QuerySource {
+		const path = trimSlashes(endpoint);
+		return {
+			path,
+			execute: (query, options) =>
+				this.query<Array<unknown>>(path, query, options),
+			count: (query, options) => this.count(path, query, options),
+		};
 	}
 
-	async requestCount(endpoint: string, body: string): Promise<number> {
-		const res = await this.post<IGDBCountResponse>(`${endpoint}/count`, body);
-		return res.count;
+	/** Sends an APICalypse body. Queries only read, so they may be retried. */
+	query<T>(
+		endpoint: string,
+		body: string,
+		options?: RequestOptions,
+	): Promise<T> {
+		return this.request<T>(endpoint, {
+			...options,
+			method: "POST",
+			body,
+			headers: { "content-type": "text/plain", ...options?.headers },
+			idempotent: true,
+		});
 	}
 
-	async requestProtobuf(endpoint: string, body: string): Promise<ArrayBuffer> {
-		const normalized = normalizeEndpoint(endpoint).replace(/\.pb$/, "");
+	async count(
+		endpoint: string,
+		query: string,
+		options?: IGDBRequestOptions,
+	): Promise<number> {
+		const { count } = await this.query<{ count: number }>(
+			`${trimSlashes(endpoint)}/count`,
+			query,
+			options,
+		);
+		return count;
+	}
 
+	queryProtobuf(
+		endpoint: string,
+		query: string,
+		options?: IGDBRequestOptions,
+	): Promise<ArrayBuffer> {
+		const path = trimSlashes(endpoint).replace(/\.pb$/, "");
+		return this.query<ArrayBuffer>(`${path}.pb`, query, {
+			...options,
+			headers: { accept: "application/octet-stream" },
+			responseType: "arrayBuffer",
+		});
+	}
+
+	async request<T>(endpoint: string, options: RequestOptions): Promise<T> {
 		try {
-			return await this.#client.request<ArrayBuffer>(`/${normalized}.pb`, {
-				body,
-				headers: {
-					accept: "application/octet-stream",
+			return await this.#client.request<T>(`/${trimSlashes(endpoint)}`, {
+				...options,
+				detectError({ error }) {
+					if (!isApiError(error)) return undefined;
+					const reason = describeErrorBody(error.responseBody);
+					if (reason) error.message += `: ${reason}`;
+					return error;
 				},
-				method: "POST",
-				responseType: "arrayBuffer",
 			});
 		} catch (error) {
-			throw toIGDBError(error, `${normalized}.pb`);
+			// A failed token request is about Twitch, not about the auth plugin.
+			throw isPluginError(error) && error.plugin === "auth"
+				? unwrapPluginError(error)
+				: error;
 		}
-	}
-
-	async get<T>(endpoint: string): Promise<T> {
-		return this.#request<T>("GET", endpoint);
-	}
-
-	async post<T>(endpoint: string, body?: unknown): Promise<T> {
-		return this.#request<T>("POST", endpoint, body);
-	}
-
-	async postForm<T>(
-		endpoint: string,
-		body: URLSearchParams,
-		query?: Record<string, string | number>,
-	): Promise<T> {
-		return this.#request<T>("POST", endpoint, body, {
-			headers: { "content-type": "application/x-www-form-urlencoded" },
-			query,
-		});
-	}
-
-	async delete<T>(endpoint: string): Promise<T> {
-		return this.#request<T>("DELETE", endpoint);
 	}
 
 	dispose(): Promise<void> {
 		return this.#client.dispose();
 	}
-
-	async #request<T>(
-		method: "GET" | "POST" | "DELETE",
-		endpoint: string,
-		body?: unknown,
-		options?: {
-			headers?: Record<string, string>;
-			query?: Record<string, string | number>;
-		},
-	): Promise<T> {
-		try {
-			return await this.#client.request<T>(`/${normalizeEndpoint(endpoint)}`, {
-				body,
-				headers: options?.headers,
-				method,
-				query: options?.query,
-			});
-		} catch (error) {
-			throw toIGDBError(error, endpoint);
-		}
-	}
 }
 
-function normalizeEndpoint(endpoint: string): string {
-	return endpoint.replace(/^\/+/, "").replace(/\/+$/, "");
-}
-
-function toIGDBError(error: unknown, endpoint: string): IGDBError {
-	const cause = unwrapPluginError(error);
-	if (cause instanceof IGDBError) return cause;
-
-	if (cause instanceof RateLimitError) {
-		return new IGDBRateLimitError(cause.retryAfterMs);
+function createLimiter(
+	clientId: string,
+	options: IGDBClientConfig["rateLimit"],
+): Array<ApiPlugin> {
+	if (options === false) return [];
+	if (options) {
+		return [createRateLimitPlugin({ ...DEFAULT_RATE_LIMIT, ...options })];
 	}
-
-	if (cause instanceof ApiError) {
-		if (cause.status === 401) {
-			return new IGDBAuthError("Unauthorized - check your client credentials");
-		}
-
-		if (cause.status === 400) {
-			return new IGDBValidationError(
-				`Invalid request on /${endpoint}: ${formatBody(cause.responseBody)}`,
-			);
-		}
-
-		if (cause.status === 404) {
-			return new IGDBNotFoundError(endpoint);
-		}
-
-		if (cause.status === 429) {
-			return new IGDBRateLimitError();
-		}
-
-		return new IGDBError(
-			`HTTP ${cause.status} on /${endpoint}: ${formatBody(
-				cause.responseBody,
-			)}`,
-		);
-	}
-
-	if (cause instanceof Error) {
-		return new IGDBError(cause.message);
-	}
-
-	return new IGDBError(String(cause));
-}
-
-function unwrapPluginError(error: unknown): unknown {
-	if (
-		error instanceof Error &&
-		error.name === "PluginError" &&
-		error.cause !== undefined
-	) {
-		return unwrapPluginError(error.cause);
-	}
-	return error;
-}
-
-function formatBody(body: unknown): string {
-	if (body === undefined) return "";
-	if (typeof body === "string") return body;
-	try {
-		return JSON.stringify(body);
-	} catch {
-		return String(body);
-	}
+	const shared =
+		sharedLimiters.get(clientId) ?? createRateLimitPlugin(DEFAULT_RATE_LIMIT);
+	sharedLimiters.set(clientId, shared);
+	return [shared];
 }

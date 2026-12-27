@@ -10,7 +10,7 @@ raw APICalypse string handling without removing escape hatches.
 bun install
 ```
 
-Use Node.js 18+ or Bun with the repo's checked-in lockfile. Keep dependency
+Use Node.js 22+ and Bun with the repo's checked-in lockfile. Keep dependency
 changes small and explain why they are needed.
 
 ## Development Commands
@@ -18,8 +18,11 @@ changes small and explain why they are needed.
 ```bash
 bun run typecheck
 bun run test
+bun run test:docs      # compiles every snippet in README, docs, and examples
 bun run build
 bun run check
+bun run models:update  # regenerates src/types/models.ts from IGDB's schema
+bun run test:live      # needs TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET
 ```
 
 Before opening a release-oriented PR, also run:

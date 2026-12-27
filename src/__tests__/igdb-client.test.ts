@@ -6,12 +6,13 @@ import {
 	IGDB_SEARCHABLE_ENDPOINTS,
 } from "../endpoints/registry";
 import {
-	IGDBAuthError,
-	IGDBNotFoundError,
-	IGDBRateLimitError,
-	IGDBValidationError,
-} from "../errors";
-import { buildImageUrl, createTagNumber } from "../index";
+	ApiError,
+	AuthError,
+	buildImageUrl,
+	createTagNumber,
+	NotFoundError,
+	RateLimitError,
+} from "../index";
 
 const testConfig = {
 	clientId: "client-id",
@@ -28,12 +29,10 @@ describe("IGDBClient", () => {
 			calls.push({ url, init });
 
 			if (url.startsWith("https://id.twitch.tv/oauth2/token")) {
-				const parsed = new URL(url);
 				expect(init?.method).toBe("POST");
-				expect(parsed.searchParams.get("client_id")).toBe("client-id");
-				expect(parsed.searchParams.get("client_secret")).toBe("client-secret");
-				expect(parsed.searchParams.get("grant_type")).toBe(
-					"client_credentials",
+				expect(url).toBe("https://id.twitch.tv/oauth2/token");
+				expect(String(init?.body)).toBe(
+					"client_id=client-id&client_secret=client-secret&grant_type=client_credentials",
 				);
 				return Response.json({
 					access_token: "access-token",
@@ -168,7 +167,11 @@ describe("IGDBClient", () => {
 		const client = new IGDBClient({ ...testConfig, fetch: fetchMock });
 
 		await expect(
-			client.artworks.query().fields("image_id", "game.name").limit(2).execute(),
+			client.artworks
+				.query()
+				.fields("image_id", "game.name")
+				.limit(2)
+				.execute(),
 		).resolves.toEqual([{ id: 1, image_id: "abc123" }]);
 		await client.dispose();
 
@@ -186,8 +189,7 @@ describe("IGDBClient", () => {
 
 		for (const [property, path] of Object.entries(IGDB_ENDPOINTS)) {
 			expect(
-				(client as unknown as Record<string, { path: string }>)[property]
-					?.path,
+				(client as unknown as Record<string, { path: string }>)[property]?.path,
 			).toBe(path);
 		}
 
@@ -231,11 +233,7 @@ describe("IGDBClient", () => {
 		);
 
 		expect(
-			client.games
-				.query()
-				.fields("id", "name")
-				.limit(2)
-				.inspect(),
+			client.games.query().fields("id", "name").limit(2).inspect(),
 		).toEqual({
 			ast: {
 				exclude: [],
@@ -320,16 +318,16 @@ describe("IGDBClient", () => {
 			.count(client.platforms, "Platform Count");
 
 		expect(query.inspect().blocks).toHaveLength(2);
-		await expect(client.multiQuery(query)).resolves.toEqual([
-			{ name: "Recent Games", result: [{ id: 1, name: "Elden Ring" }] },
-			{ name: "Platform Count", count: 155 },
-		]);
+		await expect(client.multiQuery(query)).resolves.toEqual({
+			"Recent Games": [{ id: 1, name: "Elden Ring" }],
+			"Platform Count": 155,
+		});
 		await client.dispose();
 	});
 
 	test("supports meta and protobuf requests", async () => {
 		const protobufBytes = new Uint8Array([8, 1, 18, 4]);
-		const coreRequestUrls: string[] = [];
+		const coreRequestUrls: Array<string> = [];
 		const fetchMock = (async (input, init) => {
 			const url = String(input);
 
@@ -394,9 +392,7 @@ describe("IGDBClient", () => {
 	});
 
 	test("builds IGDB image URLs and tag numbers from documented formulas", () => {
-		expect(
-			buildImageUrl("abc123", { retina: true, size: "cover_big" }),
-		).toBe(
+		expect(buildImageUrl("abc123", { retina: true, size: "cover_big" })).toBe(
 			"https://images.igdb.com/igdb/image/upload/t_cover_big_2x/abc123.jpg",
 		);
 		expect(createTagNumber("genre", 5)).toBe(268435461);
@@ -418,11 +414,8 @@ describe("IGDBClient", () => {
 			}
 
 			if (url === "https://api.igdb.com/v4/games/webhooks") {
-				const headers = new Headers(init?.headers);
 				expect(init?.method).toBe("POST");
-				expect(headers.get("content-type")).toBe(
-					"application/x-www-form-urlencoded",
-				);
+				expect(init?.body).toBeInstanceOf(URLSearchParams);
 				expect(String(init?.body)).toBe(
 					"method=create&secret=s3cr3t&url=https%3A%2F%2Fexample.com%2Figdb",
 				);
@@ -440,8 +433,7 @@ describe("IGDBClient", () => {
 			}
 
 			if (
-				url ===
-				"https://api.igdb.com/v4/games/webhooks/test/42?entityId=1942"
+				url === "https://api.igdb.com/v4/games/webhooks/test/42?entityId=1942"
 			) {
 				expect(init?.method).toBe("POST");
 				return Response.json({ ok: true });
@@ -474,7 +466,7 @@ describe("IGDBClient", () => {
 		);
 	});
 
-	test("maps api-core rate limit errors to IGDBRateLimitError", async () => {
+	test("reports rate limits with the wait IGDB asks for", async () => {
 		const fetchMock = (async (input) => {
 			const url = String(input);
 
@@ -495,14 +487,14 @@ describe("IGDBClient", () => {
 		const client = new IGDBClient({ ...testConfig, fetch: fetchMock });
 
 		await expect(client.games.query().limit(1).execute()).rejects.toThrow(
-			IGDBRateLimitError,
+			RateLimitError,
 		);
 
 		try {
 			await client.games.query().limit(1).execute();
 		} catch (error) {
-			expect(error).toBeInstanceOf(IGDBRateLimitError);
-			expect((error as IGDBRateLimitError).retryAfterMs).toBe(2000);
+			expect(error).toBeInstanceOf(RateLimitError);
+			expect((error as RateLimitError).retryAfterMs).toBe(2000);
 		} finally {
 			await client.dispose();
 		}
@@ -537,15 +529,13 @@ describe("IGDBClient", () => {
 
 		const client = new IGDBClient({ ...testConfig, fetch: fetchMock });
 
-		await expect(client.games.request("bad query")).rejects.toThrow(
-			IGDBValidationError,
-		);
+		await expect(client.games.request("bad query")).rejects.toThrow(ApiError);
 		await expect(client.platforms.request("fields id;")).rejects.toThrow(
-			IGDBAuthError,
+			AuthError,
 		);
-		await expect(client.endpoint("genres/404").request("fields id;")).rejects.toThrow(
-			IGDBNotFoundError,
-		);
+		await expect(
+			client.endpoint("genres/404").request("fields id;"),
+		).rejects.toThrow(NotFoundError);
 		await client.dispose();
 	});
 
@@ -570,9 +560,9 @@ describe("IGDBClient", () => {
 
 		const client = new IGDBClient({ ...testConfig, fetch: fetchMock });
 
-		await expect(client.games.findById(1)).rejects.toThrow(IGDBNotFoundError);
-		await expect(client.games.firstOrThrow("fields id;")).rejects.toThrow(
-			IGDBNotFoundError,
+		await expect(client.games.findById(1)).rejects.toThrow(NotFoundError);
+		await expect(client.games.query().firstOrThrow()).rejects.toThrow(
+			NotFoundError,
 		);
 		await client.dispose();
 	});

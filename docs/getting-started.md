@@ -4,7 +4,7 @@ This guide gets you from a fresh install to a typed IGDB request. The wrapper ha
 
 ## Prerequisites
 
-igdb-wrapper requires **Node.js 18 or later** and uses the native `fetch` API. TypeScript 5+ is recommended for the best type inference experience.
+igdb-wrapper requires **Node.js 22 or later**, or Bun.
 
 ## Installation
 
@@ -85,7 +85,7 @@ for (const game of topGames) {
 }
 ```
 
-The `.select()` shape controls both the IGDB `fields` clause and the TypeScript result type. In the example above, each item is typed with `id`, `name`, `rating`, and `releaseDate`.
+Each record has exactly the shape you wrote in `.select()`. Fields IGDB may leave out, such as `rating`, are typed as possibly `undefined`.
 
 ---
 
@@ -105,7 +105,7 @@ const games = await client.games
   .execute();
 ```
 
-`endpoint.search(term)` is shorthand for `endpoint.query().search(term).limit(50)`, so you can keep chaining query builder methods.
+`endpoint.search(term)` returns 50 records unless you set a limit.
 
 ---
 

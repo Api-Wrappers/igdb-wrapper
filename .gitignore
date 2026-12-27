@@ -5,6 +5,7 @@ node_modules
 out
 dist
 *.tgz
+.doc-snippets
 
 # local maintainer drafts
 docs/issue-drafts.md

@@ -2,7 +2,7 @@ import type { QueryAST } from "./ast";
 import { quoteString } from "./operators";
 
 export function compileAST(ast: QueryAST): string {
-	const parts: string[] = [];
+	const parts: Array<string> = [];
 
 	const fields = ast.fields.length > 0 ? ast.fields : ["*"];
 	parts.push(`fields ${fields.join(",")};`);
@@ -15,17 +15,18 @@ export function compileAST(ast: QueryAST): string {
 		parts.push(`search ${quoteString(ast.search)};`);
 	}
 
-	if (ast.where.length > 0) {
-		const clauses = ast.where.map((c) => c.raw).join(" & ");
-		parts.push(`where ${clauses};`);
+	const conditions = ast.where.filter(({ constant }) => constant !== true);
+	if (conditions.length > 0) {
+		parts.push(`where ${conditions.map(({ raw }) => raw).join(" & ")};`);
 	}
 
 	if (ast.sort) {
 		parts.push(`sort ${ast.sort.field} ${ast.sort.direction};`);
 	}
 
-	if (ast.limit !== undefined) {
-		parts.push(`limit ${ast.limit};`);
+	const limit = ast.limit ?? ast.defaultLimit;
+	if (limit !== undefined) {
+		parts.push(`limit ${limit};`);
 	}
 
 	if (ast.offset !== undefined) {

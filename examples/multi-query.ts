@@ -6,18 +6,18 @@ try {
 	const query = client
 		.multiQueryBuilder()
 		.query(client.games, "Top Games", (games) =>
-			games.fields("name", "rating").sort((game) => game.rating, "desc").limit(5),
+			games
+				.fields("name", "rating")
+				.sort((game) => game.rating, "desc")
+				.limit(5),
 		)
 		.count(client.platforms, "Platform Count");
 
-	const response = await client.multiQuery(query);
+	const results = await client.multiQuery(query);
 
-	for (const entry of response) {
-		if (entry.count !== undefined) {
-			console.log(`${entry.name}: ${entry.count}`);
-		} else {
-			console.log(`${entry.name}:`, entry.result);
-		}
+	console.log("Platforms:", results["Platform Count"]);
+	for (const game of results["Top Games"]) {
+		console.log(game.name, game.rating);
 	}
 } finally {
 	await client.dispose();

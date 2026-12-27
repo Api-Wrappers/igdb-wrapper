@@ -6,9 +6,8 @@ raw IGDB access when needed.
 
 ## Ideas
 
-- Recipes for background syncs that combine `paginate()` with `updated_at`.
 - Typed webhook payloads for each endpoint.
-- Helpers for time-to-beat and popularity data.
+- Helpers for popularity data.
 
 ## Not Planned Right Now
 

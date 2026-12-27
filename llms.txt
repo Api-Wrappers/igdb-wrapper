@@ -1,0 +1,57 @@
+# @api-wrappers/igdb-wrapper
+
+> Type-safe IGDB client for TypeScript. Queries Twitch's game database with a query builder instead of APICalypse strings, and handles the Twitch token, rate limits, and retries. Node.js 22+ and Bun, on a server only.
+
+Install with `npm install @api-wrappers/igdb-wrapper`. This describes version 2. The linked files are also in the installed package, under `docs/` and `examples/`.
+
+```ts
+import { buildImageUrl, IGDBClient } from "@api-wrappers/igdb-wrapper";
+
+const client = new IGDBClient({
+  clientId: process.env.TWITCH_CLIENT_ID!,
+  clientSecret: process.env.TWITCH_CLIENT_SECRET!,
+});
+
+const games = await client.games
+  .query()
+  .fields("name", "rating", "cover.image_id")
+  .where((game) => [game.rating.gte(80), game.platforms.in([6, 48])])
+  .sort((game) => game.rating, "desc")
+  .limit(10)
+  .execute();
+
+const cover = buildImageUrl(games[0]?.cover, { size: "cover_big" });
+const game = await client.games.findBySlug("elden-ring", { fields: ["name", "summary"] });
+```
+
+Things that are easy to get wrong:
+
+- Nothing is sent until `execute()`, `first()`, `firstOrThrow()`, `exists()`, `count()`, or iterating `paginate()`.
+- Builders are immutable. Use the returned one: `query = query.limit(5)`.
+- Use `fields()` for IGDB's own shape, or `select()` for your own. `select()` takes a function: `.select((game) => ({ title: game.name }))`.
+- A relation is an id until you ask for its fields: `"cover"` gives a number, `"cover.image_id"` gives an object.
+- Most fields can be `undefined`, because IGDB leaves out empty ones.
+- Several conditions are an array, joined with AND. For OR, use the helpers: `.where((game, { or }) => or(a, b))`.
+- `search()` cannot be combined with `sort()`, and only works on some endpoints.
+- IGDB returns 10 records without a `limit()`, and at most 500. Use `paginate()` for all of them.
+- `findById()` and `findBySlug()` throw a `NotFoundError`. `first()` returns `null`.
+- Check errors with guards such as `isNotFoundError(error)`.
+- Dates in results are Unix seconds. Filters also take a `Date`.
+- Caching needs `createCachePlugin({ methods: ["GET", "POST"], ttlMs })`, because queries are POST requests.
+- Never put the client secret in a browser bundle.
+
+## Docs
+
+- [Getting Started](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/docs/getting-started.md): credentials and a first query
+- [Querying](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/docs/querying.md): fields, filters, paging, and multi-query
+- [Examples](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/docs/examples.md): detail page, images, release dates, platform ids, syncing, and webhooks
+- [Endpoints](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/docs/endpoints.md): every endpoint, and which can be searched
+- [Error Handling](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/docs/error-handling.md): error types, and what is retried
+- [Configuration](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/docs/configuration.md): limits, caching, shared tokens, and testing
+- [API Reference](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/docs/api-reference.md): every method and helper
+
+## Optional
+
+- [Game detail example](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/examples/game-detail.ts): a script that loads one game
+- [Migrating to 2.0](https://raw.githubusercontent.com/Api-Wrappers/igdb-wrapper/main/docs/migrating-to-v2.md): every breaking change from 1.x
+- [IGDB's API docs](https://api-docs.igdb.com/): what each field means
